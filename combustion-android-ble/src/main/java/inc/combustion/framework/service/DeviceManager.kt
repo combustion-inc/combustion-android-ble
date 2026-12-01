@@ -1279,6 +1279,12 @@ class DeviceManager(
      * Does nothing if no Node with this serial number has been heard. DFU mode disconnects held
      * Nodes too; they stay held, and reconnect when they advertise again after DFU mode ends.
      *
+     * A Display or Booster on firmware before v2.4.0 doesn't advertise its serial number, so it's
+     * in [meatNetNodesFlow] with an empty serial number, and can't be held, until the phone has
+     * connected to it (for the framework's own use); its serial number is then remembered for as
+     * long as the Node is listed. Such firmware also predates the linking commands (v2.6.0), so
+     * holding it wouldn't make them work.
+     *
      * Each held Node uses one of the phone's Bluetooth connections, which Android limits (often to
      * about 7, depending on the device) and shares with the probes, gauges and engines the
      * framework connects to, so hold only the Nodes needed.

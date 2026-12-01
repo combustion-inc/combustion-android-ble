@@ -508,5 +508,31 @@ class NodeConnectionManagerTest {
         runCurrent()
     }
 
+    @Test
+    fun `a Node identified only by its device info service is found again after disconnecting`() = runTest {
+        val h = Harness(this)
+        val fake = FakeNode().also { h.nodes[boosterId] = it }
+        h.manager.handleAdvertisement(repeater())
+
+        fake.connected = true
+        fake.serialNumber = booster
+        h.manager.refresh()
+        h.manager.connectToBooster()
+        assertTrue(fake.held)
+
+        // Disconnecting clears the device's own serial number.
+        h.manager.disconnect(booster)
+        verify(exactly = 1) { fake.device.disconnect() }
+        fake.connected = false
+        fake.serialNumber = null
+        h.manager.refresh()
+        assertEquals(booster, h.manager.nodesFlow.value.single().serialNumber)
+
+        h.manager.connectToBooster()
+        assertTrue(fake.held)
+        verify(exactly = 1) { fake.device.connect() }
+        assertTrue(h.node(booster).isConnectionRequested)
+    }
+
     private fun NodeConnectionManager.connectToBooster() = connect(booster)
 }

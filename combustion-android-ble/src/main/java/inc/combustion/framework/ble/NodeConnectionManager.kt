@@ -61,7 +61,7 @@ import kotlin.math.roundToInt
  *
  * A Node is tracked by its BLE device ID. Its serial number comes from its own advertising where
  * there is one (Gauge, Engine, and a Display's or Booster's Device Info advertisement), otherwise
- * from its Device Information Service once connected.
+ * from its Device Information Service once connected, and is then kept after the Node disconnects.
  *
  * A held Node (see [connect]) is reconnected whenever it advertises as connectable while
  * disconnected, and [NodeBleDevice.isConnectionHeld] stops the framework's own disconnects from
@@ -186,8 +186,10 @@ internal class NodeConnectionManager(
     /**
      * Keeps the phone connected to the Node [serialNumber] until [disconnect] is called: connects
      * now if it isn't connected, and again whenever it advertises as connectable while
-     * disconnected. Does nothing if no Node with this serial number has been heard. While holds
-     * are paused, only records the hold; the Node is connected once they resume.
+     * disconnected. Does nothing if no Node with this serial number has been heard, or if its
+     * serial number isn't known yet (a Display or Booster on firmware before v2.4.0 the phone has
+     * never connected to; see [refresh]). While holds are paused, only records the hold; the Node
+     * is connected once they resume.
      */
     fun connect(serialNumber: String) {
         val (record, paused) = synchronized(lock) {
@@ -231,8 +233,7 @@ internal class NodeConnectionManager(
     }
 
     /**
-     * The connected Node with serial number [serialNumber], if its serial number is known from
-     * its advertising.
+     * The connected Node with serial number [serialNumber], if its serial number is known.
      */
     fun connectedNodeDevice(serialNumber: String): NodeBleDevice? {
         val id = synchronized(lock) { findRecord(serialNumber)?.id } ?: return null
@@ -296,12 +297,19 @@ internal class NodeConnectionManager(
         }
     }
 
-    /** Rebuilds the published list; also reads a connected Node's serial number if needed. */
+    /**
+     * Rebuilds the published list; also reads a connected Node's serial number if needed, and keeps
+     * it on the Node's record.
+     */
     fun refresh() {
         val toRead = synchronized(lock) {
             if (records.isEmpty()) return
             val toRead = records.values.mapNotNull { record ->
                 val node = nodeDevice(record.id)
+                // Kept on the record, so the Node can still be found by serial number once it
+                // disconnects: disconnecting clears the device's copy, and a Display or Booster on
+                // firmware before v2.4.0 has no Device Info advertisement to give it back.
+                record.serialNumber = record.serialNumber ?: node?.deviceInfoSerialNumber
                 if (node == null || !node.isConnected) {
                     record.hasReadDeviceInfo = false
                     null
