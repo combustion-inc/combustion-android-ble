@@ -45,13 +45,32 @@ import java.util.Date
 import java.util.concurrent.ConcurrentSkipListMap
 
 /**
- * The values with keys in [ranges], in key order if [ranges] are sorted and don't overlap. Only
- * reads the entries in [ranges], not the whole map.
+ * The values with keys in [ranges], in key order and each once, even if [ranges] are unsorted or
+ * overlap. Only reads the entries in [ranges], not the whole map.
  */
 internal fun <V> ConcurrentSkipListMap<UInt, V>.valuesInRanges(ranges: List<UIntRange>): List<V> =
-    ranges.filterNot { it.isEmpty() }.flatMap { range ->
+    ranges.sortedAndMerged().flatMap { range ->
         subMap(range.first, true, range.last, true).values
     }
+
+/**
+ * The same numbers as these ranges, as sorted ranges that don't overlap or touch, without empty
+ * ones. E.g. `[5..9, 0..3, 2..4, 8..6]` becomes `[0..9]`.
+ */
+internal fun List<UIntRange>.sortedAndMerged(): List<UIntRange> {
+    val merged = mutableListOf<UIntRange>()
+    filterNot { it.isEmpty() }.sortedBy { it.first }.forEach { range ->
+        val previous = merged.lastOrNull()
+        // Compares range.first - 1u, not previous.last + 1u, which would wrap at UInt.MAX_VALUE.
+        // range.first is 0u only if previous.first is too, as they're sorted, so they overlap.
+        if (previous != null && (range.first == 0u || range.first - 1u <= previous.last)) {
+            merged[merged.lastIndex] = previous.first..maxOf(previous.last, range.last)
+        } else {
+            merged += range
+        }
+    }
+    return merged
+}
 
 /**
  * Log transfer sessions and buffer instance for a probe.
@@ -105,8 +124,8 @@ internal class Session(
         }
 
     /**
-     * The data points with sequence numbers in [ranges], in sequence number order if [ranges] are
-     * sorted and don't overlap. Only reads those data points, not the whole log.
+     * The data points with sequence numbers in [ranges], in sequence number order and each once,
+     * even if [ranges] are unsorted or overlap. Only reads those data points, not the whole log.
      */
     fun dataPointsInRanges(ranges: List<UIntRange>): List<LoggedDataPoint> =
         _logs.valuesInRanges(ranges)
