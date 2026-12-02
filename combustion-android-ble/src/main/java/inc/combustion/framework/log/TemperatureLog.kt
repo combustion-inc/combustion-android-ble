@@ -48,6 +48,20 @@ internal abstract class TemperatureLog<L : LoggedDataPoint>(protected val serial
     val currentSessionStartTime: Date? get() = sessions.lastOrNull()?.startTime
     val logStartTime: Date? get() = sessions.firstOrNull()?.startTime
 
+    /**
+     * The data points of session [sessionId] with sequence numbers in [ranges] (see
+     * [Session.dataPointsInRanges]), or null if the session isn't in the log.
+     *
+     * If the log holds more than one session with this ID, the most recent one is used. That
+     * happens if a device goes back to an earlier session ID, e.g. A, B, then A again, since
+     * [prepareForLogRequest] only starts a new session when the ID differs from the last one's.
+     */
+    fun sessionDataPointsInRanges(
+        sessionId: UInt,
+        ranges: List<UIntRange>,
+    ): List<LoggedDataPoint>? =
+        sessions.lastOrNull { it.id == sessionId }?.dataPointsInRanges(ranges)
+
     val dataPointCount: Int
         get() {
             var count = 0
