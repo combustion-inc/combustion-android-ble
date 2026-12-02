@@ -195,12 +195,10 @@ internal class NetworkManager(
     private var proximityDevices = ConcurrentSnapshotMap<String, ProximityDevice>()
     private val wifiNodesManager = WiFiNodesManager(
         scope = scope,
+        // Null for a probe, or for a Node already removed from devices (unlinkDevice,
+        // clearDevices) by the time its connection event is handled.
         getNodeDevice = { deviceId ->
-            when (val node = devices[deviceId]) {
-                is DeviceHolder.ProbeHolder -> NOT_IMPLEMENTED("getNodeDevice is not implemented for probe with id = $deviceId, type = ${node.probe.productType}, and serialNumber = ${node.probe.serialNumber}")
-                is DeviceHolder.RepeaterHolder -> node.repeater
-                else -> NOT_IMPLEMENTED("getNodeDevice is not implemented for unknown device $node with id = $deviceId")
-            }
+            (devices[deviceId] as? DeviceHolder.RepeaterHolder)?.repeater
         },
     )
     private val nodeLinkingManager = NodeLinkingManager(
@@ -934,7 +932,10 @@ internal class NetworkManager(
 
     @ExperimentalCoroutinesApi
     fun clearDevices() {
-        // First, while the Node devices are still known: releases and disconnects held Nodes.
+        // Before anything is disconnected or removed: stops handling Node connection events, which
+        // would otherwise be handled after the Nodes are gone.
+        wifiNodesManager.clear()
+        // Then, while the Node devices are still known: releases and disconnects held Nodes.
         nodeConnectionManager.clear()
         (probeManagers.snapshot() + gaugeManagers.snapshot() + engineManagers.snapshot()).forEach { (_, manager) -> manager.finish() }
         probeIdManager.clear()
@@ -947,7 +948,6 @@ internal class NetworkManager(
         devices.clear()
         meatNetLinks.clear()
         proximityDevices.clear()
-        wifiNodesManager.clear()
         nodeLinkingManager.clear()
 
         // clear the discovered probes flow
@@ -1488,6 +1488,10 @@ internal class NetworkManager(
         val deviceManager = probeManagers.remove(serialNumber)
             ?: gaugeManagers.remove(serialNumber)
             ?: engineManagers.remove(serialNumber)
+
+        // Before its Nodes are disconnected and removed below: connection events the manager
+        // emits from here on would otherwise be handled after its Nodes are gone.
+        deviceManager?.let { wifiNodesManager.unsubscribeFromNodeFlow(it) }
 
         // Remove from id-conflict tracking
         if (deviceManager is ProbeManager) {
