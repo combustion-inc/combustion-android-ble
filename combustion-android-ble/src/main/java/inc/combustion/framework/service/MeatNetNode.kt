@@ -65,4 +65,28 @@ data class MeatNetNode(
     val productType: CombustionProductType? get() = baseDevice.productType
     val connectionState: DeviceConnectionState get() = baseDevice.connectionState
     val rssi: Int get() = baseDevice.rssi
+
+    /**
+     * Whether the Node's firmware has the linking tables that the linking methods read and change
+     * (e.g. [DeviceManager.readNodeLinkedDevices]): Display and Booster v2.6.0, Gauge v1.2.0 and
+     * Engine v1.0.0 onwards. Older firmware links to other Nodes too, but by an older scheme the
+     * phone can't read or change, and the linking methods fail for it with
+     * [NodeLinkingResult.NotSupported]. Null while the product type or firmware version isn't
+     * known; the version needs the phone to have connected to the Node.
+     */
+    val hasLinkingTables: Boolean?
+        get() {
+            val firstVersion = FIRST_FIRMWARE_WITH_LINKING_TABLES[productType] ?: return null
+            val version = baseDevice.fwVersion?.takeIf { it != FirmwareVersion.INVALID } ?: return null
+            return version >= firstVersion
+        }
+
+    private companion object {
+        val FIRST_FIRMWARE_WITH_LINKING_TABLES = mapOf(
+            CombustionProductType.DISPLAY to FirmwareVersion(2, 6, 0, null),
+            CombustionProductType.CHARGER to FirmwareVersion(2, 6, 0, null),
+            CombustionProductType.GAUGE to FirmwareVersion(1, 2, 0, null),
+            CombustionProductType.ENGINE to FirmwareVersion(1, 0, 0, null),
+        )
+    }
 }

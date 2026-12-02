@@ -42,6 +42,7 @@ import inc.combustion.framework.service.CombustionProductType
 import inc.combustion.framework.service.Device
 import inc.combustion.framework.service.DeviceConnectionState
 import inc.combustion.framework.service.Ewma
+import inc.combustion.framework.service.FirmwareVersion
 import inc.combustion.framework.service.MeatNetNode
 import inc.combustion.framework.service.dfu.DfuProductType
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +84,7 @@ internal class NodeConnectionManager(
 ) {
     private class Record(val id: DeviceID) {
         var serialNumber: String? = null
+        var firmwareVersion: FirmwareVersion? = null
         var productType: CombustionProductType? = null
         var highRadioPower = false
         var lastSeenMs = 0L
@@ -241,6 +243,15 @@ internal class NodeConnectionManager(
     }
 
     /**
+     * [MeatNetNode.hasLinkingTables] of the Node with serial number [serialNumber]; null if no
+     * such Node has been heard, or that isn't known yet.
+     */
+    fun hasLinkingTables(serialNumber: String): Boolean? = synchronized(lock) {
+        val record = findRecord(serialNumber) ?: return null
+        record.toMeatNetNode(nodeDevice(record.id), now()).hasLinkingTables
+    }
+
+    /**
      * Pauses every hold for DFU mode, which disconnects everything: held Nodes can then be
      * disconnected, but stay held, and aren't reconnected until [resumeHolds].
      */
@@ -260,11 +271,13 @@ internal class NodeConnectionManager(
      * Ends [pauseHolds]. Held Nodes the framework has already reconnected are protected from its
      * disconnects again; the others reconnect on their next connectable advertisement, like the
      * framework's own devices after DFU. Connects nothing itself: Nodes may still be restarting
-     * after their update.
+     * after their update. Forgets the kept firmware versions, as DFU may have changed any of them;
+     * each is read again on the Node's next connection.
      */
     fun resumeHolds() {
         synchronized(lock) {
             holdsPaused = false
+            records.values.forEach { it.firmwareVersion = null }
             records.values.filter { it.isHeld }.forEach { record ->
                 // nodeDevice, not nodeDeviceFor: a device is only created to connect it.
                 nodeDevice(record.id)?.isConnectionHeld = true
@@ -299,7 +312,7 @@ internal class NodeConnectionManager(
 
     /**
      * Rebuilds the published list; also reads a connected Node's serial number if needed, and keeps
-     * it on the Node's record.
+     * it and its firmware version on the Node's record.
      */
     fun refresh() {
         val toRead = synchronized(lock) {
@@ -310,6 +323,9 @@ internal class NodeConnectionManager(
                 // disconnects: disconnecting clears the device's copy, and a Display or Booster on
                 // firmware before v2.4.0 has no Device Info advertisement to give it back.
                 record.serialNumber = record.serialNumber ?: node?.deviceInfoSerialNumber
+                // Kept too, for MeatNetNode.hasLinkingTables; a freshly read version wins, as a
+                // firmware update changes it.
+                record.firmwareVersion = node?.deviceInfoFirmwareVersion ?: record.firmwareVersion
                 if (node == null || !node.isConnected) {
                     record.hasReadDeviceInfo = false
                     null
@@ -455,7 +471,7 @@ internal class NodeConnectionManager(
             baseDevice = Device(
                 serialNumber = serialNumber ?: node?.deviceInfoSerialNumber ?: "",
                 mac = id,
-                fwVersion = node?.deviceInfoFirmwareVersion,
+                fwVersion = node?.deviceInfoFirmwareVersion ?: firmwareVersion,
                 hwRevision = node?.deviceInfoHardwareRevision,
                 modelInformation = modelInformation,
                 rssi = if (isInRange) rssi.value?.roundToInt() ?: MIN_RSSI else MIN_RSSI,

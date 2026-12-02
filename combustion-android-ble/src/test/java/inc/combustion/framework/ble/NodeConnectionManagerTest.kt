@@ -35,6 +35,7 @@ import inc.combustion.framework.ble.scanning.NodeDeviceInfoAdvertisingData
 import inc.combustion.framework.ble.scanning.ProbeAdvertisingData
 import inc.combustion.framework.service.CombustionProductType
 import inc.combustion.framework.service.DeviceConnectionState
+import inc.combustion.framework.service.FirmwareVersion
 import inc.combustion.framework.service.MeatNetNode
 import inc.combustion.framework.service.ModelInformation
 import inc.combustion.framework.service.dfu.DfuProductType
@@ -81,6 +82,7 @@ class NodeConnectionManagerTest {
         var held = false
         var serialNumber: String? = null
         var model: ModelInformation? = null
+        var firmware: FirmwareVersion? = null
         val device = mockk<NodeBleDevice>(relaxed = true).also { node ->
             every { node.isConnected } answers { connected }
             every { node.connectionState } answers {
@@ -90,6 +92,7 @@ class NodeConnectionManagerTest {
             every { node.isConnectionHeld = any() } answers { held = firstArg() }
             every { node.deviceInfoSerialNumber } answers { serialNumber }
             every { node.deviceInfoModelInformation } answers { model }
+            every { node.deviceInfoFirmwareVersion } answers { firmware }
         }
     }
 
@@ -532,6 +535,60 @@ class NodeConnectionManagerTest {
         assertTrue(fake.held)
         verify(exactly = 1) { fake.device.connect() }
         assertTrue(h.node(booster).isConnectionRequested)
+    }
+
+    @Test
+    fun `the firmware version is kept after disconnecting, and replaced by a newly read one`() = runTest {
+        val h = Harness(this)
+        val fake = FakeNode().also { h.nodes[boosterId] = it }
+        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+
+        fake.connected = true
+        fake.firmware = FirmwareVersion.fromString("v2.5.0")
+        h.manager.refresh()
+        fake.connected = false
+        fake.firmware = null
+        h.manager.refresh()
+        assertEquals(FirmwareVersion.fromString("v2.5.0"), h.node(booster).baseDevice.fwVersion)
+
+        // e.g. after a firmware update
+        fake.connected = true
+        fake.firmware = FirmwareVersion.fromString("v2.6.0")
+        h.manager.refresh()
+        assertEquals(FirmwareVersion.fromString("v2.6.0"), h.node(booster).baseDevice.fwVersion)
+    }
+
+    @Test
+    fun `the kept firmware versions are forgotten when DFU mode ends, as DFU may have changed them`() = runTest {
+        val h = Harness(this)
+        val fake = FakeNode().also { h.nodes[boosterId] = it }
+        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+        fake.connected = true
+        fake.firmware = FirmwareVersion.fromString("v2.5.0")
+        h.manager.refresh()
+
+        h.manager.pauseHolds()
+        fake.connected = false
+        fake.firmware = null
+        h.manager.resumeHolds()
+
+        assertNull(h.node(booster).baseDevice.fwVersion)
+        assertNull(h.manager.hasLinkingTables(booster))
+    }
+
+    @Test
+    fun `whether a Node has linking tables is known once its firmware version is`() = runTest {
+        val h = Harness(this)
+        val fake = FakeNode().also { h.nodes[boosterId] = it }
+        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+
+        assertNull(h.manager.hasLinkingTables(booster))
+        assertNull(h.manager.hasLinkingTables("DS10001234"))
+
+        fake.firmware = FirmwareVersion.fromString("v2.5.0")
+        assertEquals(false, h.manager.hasLinkingTables(booster))
+        fake.firmware = FirmwareVersion.fromString("v2.6.0")
+        assertEquals(true, h.manager.hasLinkingTables(booster))
     }
 
     private fun NodeConnectionManager.connectToBooster() = connect(booster)

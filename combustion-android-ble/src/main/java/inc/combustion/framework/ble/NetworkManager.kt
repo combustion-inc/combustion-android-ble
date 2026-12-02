@@ -206,6 +206,7 @@ internal class NetworkManager(
     private val nodeLinkingManager = NodeLinkingManager(
         scope = scope,
         findConnectedNode = { serialNumber -> connectedNode(serialNumber) },
+        hasLinkingTables = { serialNumber -> nodeConnectionManager.hasLinkingTables(serialNumber) },
     )
     private val nodeConnectionManager = NodeConnectionManager(
         scope = scope,

@@ -167,11 +167,12 @@ class NodeLinkingManagerTest {
         }
     }
 
-    private fun TestScope.manager(fakeNode: FakeNode?): NodeLinkingManager {
+    private fun TestScope.manager(fakeNode: FakeNode?, hasLinkingTables: Boolean? = null): NodeLinkingManager {
         var nextRequestId = 0u
         return NodeLinkingManager(
             scope = backgroundScope,
             findConnectedNode = { serial -> fakeNode?.device?.takeIf { serial == node } },
+            hasLinkingTables = { hasLinkingTables },
             makeRequestId = { ++nextRequestId },
         )
     }
@@ -286,6 +287,23 @@ class NodeLinkingManagerTest {
         runCurrent()
 
         assertEquals(List(4) { NodeLinkingResult.NotConnected }, results)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `commands to a Node without linking tables fail straight away, sending nothing`() = runTest {
+        val fakeNode = FakeNode(backgroundScope)
+        val manager = manager(fakeNode, hasLinkingTables = false)
+        val results = mutableListOf<NodeLinkingResult<*>>()
+
+        manager.readTable(node, LinkingTableKind.LINKED, null) { results += it }
+        manager.setDeviceLinked(node, true, CombustionProductType.PROBE, "1000DA4C", null) { results += it }
+        manager.setProximityLinking(node, true) { results += it }
+        manager.readProximityLinking(node) { results += it }
+        runCurrent()
+
+        assertEquals(List(4) { NodeLinkingResult.NotSupported }, results)
+        assertTrue(fakeNode.requests.isEmpty())
         assertEquals(0L, testScheduler.currentTime)
     }
 

@@ -44,6 +44,7 @@ import inc.combustion.framework.ble.uart.meatnet.NodeRequest
 import inc.combustion.framework.ble.uart.meatnet.NodeResponse
 import inc.combustion.framework.ble.uart.meatnet.NodeSetProximityLinkingRequest
 import inc.combustion.framework.service.CombustionProductType
+import inc.combustion.framework.service.MeatNetNode
 import inc.combustion.framework.service.NodeHeartbeat
 import inc.combustion.framework.service.NodeLinkingResult
 import inc.combustion.framework.service.NodeLinkingTableEntry
@@ -177,12 +178,19 @@ internal class LinkingTableReader {
  * product type is invalid, and retrying doesn't change that. A request whose Node disconnects
  * fails within [CONNECTION_CHECK_INTERVAL_MS] instead of waiting out the command timeout.
  *
+ * A Node whose firmware is known to have no linking tables ([MeatNetNode.hasLinkingTables] false)
+ * is sent nothing: every command fails straight away with [NodeLinkingResult.NotSupported], as the
+ * Node wouldn't answer.
+ *
  * @param findConnectedNode returns the connected Node with this serial number, or null.
+ * @param hasLinkingTables returns [MeatNetNode.hasLinkingTables] of the Node with this serial
+ * number, or null if unknown.
  */
 internal class NodeLinkingManager(
     private val scope: CoroutineScope,
     private val commandCoordinator: CommandCoordinator = CommandCoordinator(),
     private val findConnectedNode: suspend (serialNumber: String) -> NodeBleDevice?,
+    private val hasLinkingTables: (serialNumber: String) -> Boolean? = { null },
     private val makeRequestId: () -> UInt = { Random.nextUInt() },
     private val heartbeatRssi: HeartbeatRssiSmoother = HeartbeatRssiSmoother(),
 ) {
@@ -437,6 +445,10 @@ internal class NodeLinkingManager(
         messageType: NodeMessageType,
         buildRequest: (requestId: UInt) -> NodeRequest,
     ): NodeLinkingResult<NodeResponse> {
+        if (hasLinkingTables(serialNumber) == false) {
+            Log.w(LOG_TAG, "Can't send $messageType: Node $serialNumber's firmware has no linking tables")
+            return NodeLinkingResult.NotSupported
+        }
         val node = findConnectedNode(serialNumber) ?: run {
             Log.w(LOG_TAG, "Can't send $messageType: Node $serialNumber isn't connected")
             return NodeLinkingResult.NotConnected

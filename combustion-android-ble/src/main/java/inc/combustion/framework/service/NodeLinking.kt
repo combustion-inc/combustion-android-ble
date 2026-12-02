@@ -59,6 +59,12 @@ sealed class NodeLinkingResult<out T> {
     /** The Node's answer was malformed or inconsistent, e.g. table pages that don't add up. */
     data object InvalidResponse : NodeLinkingResult<Nothing>()
 
+    /**
+     * The Node's firmware has no linking tables (see [MeatNetNode.hasLinkingTables]), so nothing
+     * was sent: it wouldn't have answered.
+     */
+    data object NotSupported : NodeLinkingResult<Nothing>()
+
     val isSuccess: Boolean get() = this is Success
 }
 
