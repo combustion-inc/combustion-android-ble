@@ -151,7 +151,13 @@ internal class NodeConnectionManager(
                 record.isInProximityRange = false
             }
             record.lastSeenMs = now()
-            record.isConnectable = advertisement.isConnectable
+            // Taken from the repeater (or Gauge/Engine) advertisement only. Today a Display's or
+            // Booster's Device Info advertisement is connectable exactly when its repeater ones
+            // are, but if firmware ever differed, the published state would flip with each
+            // advertisement.
+            if (advertisement !is NodeDeviceInfoAdvertisingData) {
+                record.isConnectable = advertisement.isConnectable
+            }
 
             when (advertisement) {
                 is ProbeAdvertisingData -> record.repeaterAdvertisement = advertisement

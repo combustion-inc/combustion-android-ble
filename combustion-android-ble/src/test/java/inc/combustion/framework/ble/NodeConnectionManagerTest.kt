@@ -175,6 +175,7 @@ class NodeConnectionManagerTest {
     fun `a Node is listed with the identity from its device info advertisement`() = runTest {
         val h = Harness(this)
 
+        h.manager.handleAdvertisement(repeater(rssi = -70))
         h.manager.handleAdvertisement(deviceInfo(rssi = -70, highRadioPower = true))
 
         val node = h.node(booster)
@@ -227,13 +228,25 @@ class NodeConnectionManagerTest {
     @Test
     fun `an advertisement that changes more than the RSSI is published straight away`() = runTest {
         val h = Harness(this)
-        h.manager.handleAdvertisement(deviceInfo(rssi = -70))
+        h.manager.handleAdvertisement(repeater(rssi = -70))
 
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60, isConnectable = false))
+        h.manager.handleAdvertisement(repeater(rssi = -60, isConnectable = false))
 
-        val node = h.node(booster)
+        val node = h.manager.nodesFlow.value.single()
         assertEquals(DeviceConnectionState.ADVERTISING_NOT_CONNECTABLE, node.connectionState)
         assertEquals(-67, node.rssi)
+    }
+
+    @Test
+    fun `a device info advertisement doesn't change whether the Node is connectable`() = runTest {
+        val h = Harness(this)
+        h.manager.handleAdvertisement(repeater())
+
+        h.manager.handleAdvertisement(deviceInfo(rssi = -70, isConnectable = false))
+        assertEquals(DeviceConnectionState.ADVERTISING_CONNECTABLE, h.node(booster).connectionState)
+
+        h.manager.handleAdvertisement(repeater(isConnectable = false))
+        assertEquals(DeviceConnectionState.ADVERTISING_NOT_CONNECTABLE, h.node(booster).connectionState)
     }
 
     @Test
@@ -304,19 +317,19 @@ class NodeConnectionManagerTest {
         verify(exactly = 1) { fake.device.connect() }
 
         h.time += 1_000
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+        h.manager.handleAdvertisement(repeater(rssi = -60))
         verify(exactly = 1) { fake.device.connect() }
 
         h.time += NodeConnectionManager.RECONNECT_INTERVAL_MS
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60, isConnectable = false))
+        h.manager.handleAdvertisement(repeater(rssi = -60, isConnectable = false))
         verify(exactly = 1) { fake.device.connect() }
 
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+        h.manager.handleAdvertisement(repeater(rssi = -60))
         verify(exactly = 2) { fake.device.connect() }
 
         fake.connected = true
         h.time += NodeConnectionManager.RECONNECT_INTERVAL_MS
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+        h.manager.handleAdvertisement(repeater(rssi = -60))
         verify(exactly = 2) { fake.device.connect() }
     }
 
@@ -487,14 +500,14 @@ class NodeConnectionManagerTest {
         verify(exactly = 1) { fake.device.connect() }
 
         h.manager.pauseHolds()
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+        h.manager.handleAdvertisement(repeater(rssi = -60))
         verify(exactly = 1) { fake.device.connect() }
 
         h.manager.resumeHolds()
         verify(exactly = 1) { fake.device.connect() }
 
         // Within 5 s of the last attempt, which the pause forgot.
-        h.manager.handleAdvertisement(deviceInfo(rssi = -60))
+        h.manager.handleAdvertisement(repeater(rssi = -60))
         verify(exactly = 2) { fake.device.connect() }
         assertTrue(fake.held)
     }
