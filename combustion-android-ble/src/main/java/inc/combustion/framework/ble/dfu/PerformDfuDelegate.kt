@@ -322,6 +322,10 @@ class PerformDfuDelegate(
 
         Log.i(LOG_TAG, "[onDfuAborted] $deviceAddress ${_state.value}")
 
+        // The Nordic library is done with the device. Back to IDLE so DfuBleDevice.finish() closes
+        // its own connection, which would otherwise keep the device locked (see DeviceConnectionLock).
+        internalDfuState.status = InternalDfuState.Status.IDLE
+
         // Call DFU completed callback
         dfuCompleteCallback?.invoke(false)
     }
@@ -370,6 +374,9 @@ class PerformDfuDelegate(
         }
 
         Log.e(LOG_TAG, "[onError] $error (type: $errorType, message: $message ${_state.value}")
+
+        // As in onDfuAborted: the Nordic library is done with the device.
+        internalDfuState.status = InternalDfuState.Status.IDLE
 
         // Call DFU complete callback
         dfuCompleteCallback?.invoke(false)

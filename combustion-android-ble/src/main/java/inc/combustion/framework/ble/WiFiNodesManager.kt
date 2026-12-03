@@ -30,6 +30,8 @@ package inc.combustion.framework.ble
 
 import android.util.Log
 import inc.combustion.framework.LOG_TAG
+import inc.combustion.framework.analytics.AnalyticsTracker
+import inc.combustion.framework.analytics.ExceptionEvent
 import inc.combustion.framework.ble.device.NodeBleDevice
 import inc.combustion.framework.ble.uart.meatnet.GenericNodeRequest
 import inc.combustion.framework.ble.uart.meatnet.GenericNodeResponse
@@ -37,6 +39,8 @@ import inc.combustion.framework.ble.uart.meatnet.NodeReadFeatureFlagsResponse
 import inc.combustion.framework.service.utils.StateFlowMutableMap
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -48,14 +52,21 @@ import kotlin.random.nextUInt
 internal class WiFiNodesManager(
     private val scope: CoroutineScope,
     private val commandCoordinator: CommandCoordinator = CommandCoordinator(),
-    private val getNodeDevice: (deviceId: String) -> NodeBleDevice,
+    private val analyticsTracker: AnalyticsTracker = AnalyticsTracker.instance,
+    /** Returns the Node with this device ID, or null if no known Node has that ID. */
+    private val getNodeDevice: (deviceId: String) -> NodeBleDevice?,
 ) {
     private val connectedWiFiNodes = StateFlowMutableMap<String, NodeBleDevice>()
     private val nonWiFiNodes: MutableSet<String> = mutableSetOf()
     private val nodeToMutexMap: MutableMap<String, Semaphore> = ConcurrentHashMap()
 
+    /** The collector started by [subscribeToNodeFlow] for each device manager. */
+    private val nodeFlowJobs: MutableMap<BleManager, Job> = ConcurrentHashMap()
 
+    /** Stops handling all device managers' Node connection events and forgets connected Nodes. */
     fun clear() {
+        // Removes and cancels each Job, so one added meanwhile is never dropped uncancelled.
+        nodeFlowJobs.keys.forEach { unsubscribeFromNodeFlow(it) }
         connectedWiFiNodes.clear()
     }
 
@@ -169,24 +180,59 @@ internal class WiFiNodesManager(
         }
     }
 
+    /**
+     * Checks each Node that [deviceManager] reports as connected for WiFi support, until
+     * [unsubscribeFromNodeFlow] or [clear] is called.
+     */
     fun subscribeToNodeFlow(deviceManager: BleManager) {
-        scope.launch(CoroutineName("NodeConnectionFlow")) {
+        // Started only once stored, so unsubscribeFromNodeFlow or clear can always cancel it.
+        val job = scope.launch(CoroutineName("NodeConnectionFlow"), start = CoroutineStart.LAZY) {
             deviceManager.nodeConnectionFlow
                 .collect { deviceIds ->
                     deviceIds.forEach { deviceId ->
+                        // Null if the Node was removed from NetworkManager's devices before this
+                        // event was handled. NetworkManager unsubscribes before removing devices,
+                        // so this is unexpected and reported.
                         val node = getNodeDevice(deviceId)
+                        if (node == null) {
+                            Log.w(LOG_TAG, "Skipping WiFi check for unknown node $deviceId")
+                            // Without the device ID: it's the Node's MAC address.
+                            reportNonFatal(IllegalStateException("Skipping WiFi check for an unknown node"))
+                            return@forEach
+                        }
                         updateConnectedWiFiNodes(node)
                     }
                 }
         }
+        nodeFlowJobs.put(deviceManager, job)?.cancel()
+        job.start()
+    }
+
+    /**
+     * Stops handling [deviceManager]'s Node connection events. Call before finishing and removing
+     * it, so events it emits while finishing aren't handled after its Nodes are gone.
+     */
+    fun unsubscribeFromNodeFlow(deviceManager: BleManager) {
+        nodeFlowJobs.remove(deviceManager)?.cancel()
     }
 
     fun discoveredWiFiNodes(): List<String> = discoveredWiFiNodesFlow.value
+
+    /**
+     * Reports [exception] to the app as a non-fatal (Crashlytics in the app). Callers create the
+     * exception themselves, so its stack trace starts at the call site and Crashlytics keeps the
+     * different causes apart.
+     */
+    private fun reportNonFatal(exception: Exception) {
+        analyticsTracker.trackExceptionEvent(ExceptionEvent.NonFatalException(exception))
+    }
 
     private suspend fun updateConnectedWiFiNodes(node: NodeBleDevice) {
         if (node.deviceInfoSerialNumber == null) {
             node.readSerialNumber()
         }
+        // Only a valid serial number is kept (see DeviceInformationBleDevice.readSerialNumber), so
+        // it fits the Get Feature Flags payload, which is exactly the serial number.
         node.deviceInfoSerialNumber?.let {
             if (!connectedWiFiNodes.containsKey(it) && !nonWiFiNodes.contains(it)) {
                 node.sendFeatureFlagRequest(Random.nextUInt()) { success: Boolean, data: Any? ->

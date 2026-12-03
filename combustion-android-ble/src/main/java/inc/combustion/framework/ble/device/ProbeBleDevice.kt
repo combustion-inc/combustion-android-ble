@@ -165,6 +165,9 @@ internal class ProbeBleDevice(
     override fun connect() = uart.connect()
     override fun disconnect() = uart.disconnect()
 
+    /** See [DeviceInformationBleDevice.stopConnecting]. */
+    fun stopConnecting() = uart.stopConnecting()
+
     override fun sendSessionInformationRequest(reqId: UInt?, callback: ((Boolean, Any?) -> Unit)?) {
         sessionInfoHandler.wait(uart.scope, PROBE_MESSAGE_RESPONSE_TIMEOUT_MS, null, callback)
         sendUartRequest(SessionInfoRequest())
