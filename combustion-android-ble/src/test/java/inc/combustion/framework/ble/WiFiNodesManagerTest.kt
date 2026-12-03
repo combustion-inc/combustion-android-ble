@@ -94,7 +94,7 @@ class WiFiNodesManagerTest {
 
             var result: Pair<Boolean, Any?>? = null
             manager.sendNodeRequestRequiringWiFi(
-                deviceId = "DEVICE0001",
+                deviceId = "device-1",
                 request = GenericNodeRequest(ubyteArrayOf(1u, 2u), NodeMessageType.SESSION_INFO),
             ) { success, data ->
                 result = success to data
@@ -121,12 +121,12 @@ class WiFiNodesManagerTest {
             every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
             every { node.sendFeatureFlagRequest(any(), any()) } answers {
                 secondArg<((Boolean, Any?) -> Unit)?>()?.invoke(
                     true,
                     NodeReadFeatureFlagsResponse(
-                        nodeSerialNumber = "DEVICE0001",
+                        nodeSerialNumber = "device-1",
                         wifi = true,
                         success = true,
                         requestId = 1u,
@@ -154,13 +154,13 @@ class WiFiNodesManagerTest {
             manager.subscribeToNodeFlow(deviceManager)
             runCurrent()
 
-            nodeConnectionFlow.emit(setOf("DEVICE0001"))
+            nodeConnectionFlow.emit(setOf("device-1"))
             runCurrent()
 
             var result: Pair<Boolean, Any?>? = null
             launch {
                 manager.sendNodeRequestRequiringWiFi(
-                    deviceId = "DEVICE0001",
+                    deviceId = "device-1",
                     request = GenericNodeRequest(ubyteArrayOf(1u, 2u), NodeMessageType.SESSION_INFO),
                 ) { success, data ->
                     result = success to data
@@ -199,12 +199,12 @@ class WiFiNodesManagerTest {
             every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
             every { node.sendFeatureFlagRequest(any(), any()) } answers {
                 secondArg<((Boolean, Any?) -> Unit)?>()?.invoke(
                     true,
                     NodeReadFeatureFlagsResponse(
-                        nodeSerialNumber = "DEVICE0001",
+                        nodeSerialNumber = "device-1",
                         wifi = true,
                         success = true,
                         requestId = 1u,
@@ -225,13 +225,13 @@ class WiFiNodesManagerTest {
             manager.subscribeToNodeFlow(deviceManager)
             runCurrent()
 
-            nodeConnectionFlow.emit(setOf("DEVICE0001"))
+            nodeConnectionFlow.emit(setOf("device-1"))
             runCurrent()
 
             var result: Pair<Boolean, Any?>? = null
             launch {
                 manager.sendNodeRequestRequiringWiFi(
-                    deviceId = "DEVICE0001",
+                    deviceId = "device-1",
                     request = GenericNodeRequest(ubyteArrayOf(1u, 2u), NodeMessageType.SESSION_INFO),
                 ) { success, data ->
                     result = success to data
@@ -260,12 +260,12 @@ class WiFiNodesManagerTest {
             every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
             every { node.sendFeatureFlagRequest(any(), any()) } answers {
                 secondArg<((Boolean, Any?) -> Unit)?>()?.invoke(
                     true,
                     NodeReadFeatureFlagsResponse(
-                        nodeSerialNumber = "DEVICE0001",
+                        nodeSerialNumber = "device-1",
                         wifi = true,
                         success = true,
                         requestId = 1u,
@@ -286,13 +286,13 @@ class WiFiNodesManagerTest {
             manager.subscribeToNodeFlow(deviceManager)
             runCurrent()
 
-            nodeConnectionFlow.emit(setOf("DEVICE0001"))
+            nodeConnectionFlow.emit(setOf("device-1"))
             runCurrent()
 
             var result: Pair<Boolean, Any?>? = null
             launch {
                 manager.sendNodeRequestRequiringWiFi(
-                    deviceId = "DEVICE0001",
+                    deviceId = "device-1",
                     request = GenericNodeRequest(ubyteArrayOf(1u, 2u), NodeMessageType.SESSION_INFO),
                     retriesEnabled = true,
                 ) { success, data ->
@@ -325,12 +325,12 @@ class WiFiNodesManagerTest {
             every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
             every { node.sendFeatureFlagRequest(any(), any()) } answers {
                 secondArg<((Boolean, Any?) -> Unit)?>()?.invoke(
                     true,
                     NodeReadFeatureFlagsResponse(
-                        nodeSerialNumber = "DEVICE0001",
+                        nodeSerialNumber = "device-1",
                         wifi = true,
                         success = true,
                         requestId = 1u,
@@ -353,13 +353,13 @@ class WiFiNodesManagerTest {
             manager.subscribeToNodeFlow(deviceManager)
             runCurrent()
 
-            nodeConnectionFlow.emit(setOf("DEVICE0001"))
+            nodeConnectionFlow.emit(setOf("device-1"))
             runCurrent()
 
             var result: Pair<Boolean, Any?>? = null
             launch {
                 manager.sendNodeRequestRequiringWiFi(
-                    deviceId = "DEVICE0001",
+                    deviceId = "device-1",
                     request = GenericNodeRequest(ubyteArrayOf(1u, 2u), NodeMessageType.SESSION_INFO),
                     retriesEnabled = true,
                 ) { success, data ->
@@ -395,56 +395,6 @@ class WiFiNodesManagerTest {
         }
 
     /**
-     * Regression test for a crash: a 7-byte serial number reached NodeReadFeatureFlagsRequest,
-     * which copies exactly 10 bytes. A serial of the wrong length must skip the WiFi check and be
-     * reported once per Node and value, and the Node must not be remembered as non-WiFi, so a later
-     * connection with a valid serial retries.
-     */
-    @Test
-    fun `node with a serial number that isn't 10 bytes is skipped, then checked once its serial is valid`() =
-        runTest {
-            val nodeConnectionFlow = MutableSharedFlow<Set<String>>()
-            val deviceManager = mockk<BleManager>(relaxed = true)
-            every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
-
-            val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returnsMany listOf(
-                // First two events: the null check, then the 7-byte value.
-                "SHORT01", "SHORT01",
-                "SHORT01", "SHORT01",
-                // Third event: a valid serial.
-                "DEVICE0001", "DEVICE0001",
-            )
-            val (analyticsTracker, reportedMessages) = analyticsTrackerReportingMessages()
-
-            val manager = WiFiNodesManager(
-                scope = backgroundScope,
-                analyticsTracker = analyticsTracker,
-                getNodeDevice = { node },
-            )
-            manager.subscribeToNodeFlow(deviceManager)
-            runCurrent()
-
-            nodeConnectionFlow.emit(setOf("node-1"))
-            runCurrent()
-            verify(exactly = 0) { node.sendFeatureFlagRequest(any(), any()) }
-            // Reported as a non-fatal, with the value, so the cause can be seen in Crashlytics.
-            assertEquals(1, reportedMessages.size)
-            assertTrue(reportedMessages.single().contains("'SHORT01' is 7 bytes"))
-
-            // Same Node, same bad serial: skipped again, but not reported again.
-            nodeConnectionFlow.emit(setOf("node-1"))
-            runCurrent()
-            verify(exactly = 0) { node.sendFeatureFlagRequest(any(), any()) }
-            assertEquals(1, reportedMessages.size)
-
-            nodeConnectionFlow.emit(setOf("node-1"))
-            runCurrent()
-            verify(exactly = 1) { node.sendFeatureFlagRequest(any(), any()) }
-            assertEquals(1, reportedMessages.size)
-        }
-
-    /**
      * Regression test for a crash: a connection event for a Node already removed from
      * NetworkManager's devices used to throw NotImplementedError. An unknown ID must be skipped,
      * and the collector must keep handling later events.
@@ -457,7 +407,7 @@ class WiFiNodesManagerTest {
             every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
             val (analyticsTracker, reportedMessages) = analyticsTrackerReportingMessages()
 
             val manager = WiFiNodesManager(
@@ -495,7 +445,7 @@ class WiFiNodesManagerTest {
             every { otherManager.nodeConnectionFlow } returns otherManagerFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
 
             val manager = WiFiNodesManager(
                 scope = backgroundScope,
@@ -529,7 +479,7 @@ class WiFiNodesManagerTest {
             every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
 
             val node = mockk<NodeBleDevice>(relaxed = true)
-            every { node.deviceInfoSerialNumber } returns "DEVICE0001"
+            every { node.deviceInfoSerialNumber } returns "device-1"
 
             val manager = WiFiNodesManager(
                 scope = backgroundScope,

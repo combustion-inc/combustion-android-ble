@@ -35,7 +35,6 @@ import inc.combustion.framework.analytics.ExceptionEvent
 import inc.combustion.framework.ble.device.NodeBleDevice
 import inc.combustion.framework.ble.uart.meatnet.GenericNodeRequest
 import inc.combustion.framework.ble.uart.meatnet.GenericNodeResponse
-import inc.combustion.framework.ble.uart.meatnet.NodeReadFeatureFlagsRequest
 import inc.combustion.framework.ble.uart.meatnet.NodeReadFeatureFlagsResponse
 import inc.combustion.framework.service.utils.StateFlowMutableMap
 import kotlinx.coroutines.CoroutineName
@@ -63,12 +62,6 @@ internal class WiFiNodesManager(
 
     /** The collector started by [subscribeToNodeFlow] for each device manager. */
     private val nodeFlowJobs: MutableMap<BleManager, Job> = ConcurrentHashMap()
-
-    /**
-     * "<device ID>:<serial number>" of each Node already reported for a serial number of the wrong
-     * length, so a Node that stays connected is reported once, not on every connection event.
-     */
-    private val invalidSerialNumbersReported: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Stops handling all device managers' Node connection events and forgets connected Nodes. */
     fun clear() {
@@ -238,22 +231,9 @@ internal class WiFiNodesManager(
         if (node.deviceInfoSerialNumber == null) {
             node.readSerialNumber()
         }
+        // Only a valid serial number is kept (see DeviceInformationBleDevice.readSerialNumber), so
+        // it fits the Get Feature Flags payload, which is exactly the serial number.
         node.deviceInfoSerialNumber?.let {
-            // The Get Feature Flags payload is exactly the Node's serial number, so a serial of any
-            // other length can't be sent. Skip without adding the Node to nonWiFiNodes, so the
-            // next connection reads the serial again and retries.
-            val serialLength = it.toByteArray().size
-            if (serialLength != NodeReadFeatureFlagsRequest.PAYLOAD_LENGTH.toInt()) {
-                // The value is included because it shows where it came from, e.g. a hardware
-                // revision such as "v1.0-A1" points to a mixed-up Device Information read.
-                val message = "Skipping WiFi check for node ${node.id}: serial number '$it' is " +
-                    "$serialLength bytes, expected ${NodeReadFeatureFlagsRequest.PAYLOAD_LENGTH}"
-                Log.w(LOG_TAG, message)
-                if (invalidSerialNumbersReported.add("${node.id}:$it")) {
-                    reportNonFatal(IllegalStateException(message))
-                }
-                return
-            }
             if (!connectedWiFiNodes.containsKey(it) && !nonWiFiNodes.contains(it)) {
                 node.sendFeatureFlagRequest(Random.nextUInt()) { success: Boolean, data: Any? ->
                     if (success) {
