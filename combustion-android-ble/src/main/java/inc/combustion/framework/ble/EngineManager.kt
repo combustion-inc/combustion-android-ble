@@ -166,7 +166,9 @@ internal class EngineManager(
         status: EngineStatus,
         simulated: Boolean = simulatedDevice != null,
     ) {
-        Log.v(LOG_TAG, "EngineManager.handleStatus: $serialNumber $status")
+        if (DebugSettings.DEBUG_LOG_DEVICE_STATUS) {
+            Log.v(LOG_TAG, "EngineManager.handleStatus: $serialNumber $status")
+        }
 
         statusNotificationsMonitor.activity()
 

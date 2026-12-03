@@ -51,7 +51,8 @@ internal class WiFiNodesManager(
     private val getNodeDevice: (deviceId: String) -> NodeBleDevice,
 ) {
     private val connectedWiFiNodes = StateFlowMutableMap<String, NodeBleDevice>()
-    private val nonWiFiNodes: MutableSet<String> = mutableSetOf()
+    // written by feature flag responses, which arrive on each Node's own UART coroutine
+    private val nonWiFiNodes: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val nodeToMutexMap: MutableMap<String, Semaphore> = ConcurrentHashMap()
 
 
