@@ -42,9 +42,14 @@ import inc.combustion.framework.service.DeviceConnectionState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.ExperimentalUuidApi
@@ -69,6 +74,9 @@ internal open class BleDevice(
     companion object {
         private const val IDLE_TIMEOUT_POLL_RATE_MS = 1000L
         const val DISCONNECT_TIMEOUT_MS = 500L
+
+        /** Longest an ended connection waits to be disconnected before unlocking the device. */
+        private const val LOCK_RELEASE_TIMEOUT_MS = 5000L
 
         private const val DEV_INFO_SERVICE_UUID_STRING = "0000180A-0000-1000-8000-00805F9B34FB"
         private val SERIAL_NUMBER_CHARACTERISTIC = characteristicOf(
@@ -99,7 +107,7 @@ internal open class BleDevice(
 
     val jobManager = JobManager()
     private val rssiCallbacks = mutableListOf<(suspend (rssi: Int) -> Unit)>()
-    var peripheral: Peripheral = Peripheral(adapter.getRemoteDevice(mac)) {
+    val peripheral: Peripheral = Peripheral(adapter.getRemoteDevice(mac)) {
         logging {
             /* The following enables logging in Kable
             // engine = SystemLogEngine
@@ -112,6 +120,19 @@ internal open class BleDevice(
 
     private val remoteRssi = AtomicInteger(0)
     private val connectionMonitor = IdleMonitor()
+
+    /** Coroutines started by [connect] that haven't finished; see [cancelPendingConnects]. */
+    private val connectJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Set once a disconnect was started so the next connection discovers services again (see
+     * [readCharacteristic]); cleared by a successful read.
+     */
+    private val rediscoveryAttempted = AtomicBoolean(false)
+
+    /** False while [connect] must not connect; checked again once the device lock is held. */
+    protected open val isConnectAllowed: Boolean
+        get() = true
 
     val rssi get() = remoteRssi.get()
     var connectionState = DeviceConnectionState.DISCONNECTED
@@ -134,25 +155,98 @@ internal open class BleDevice(
     open fun connect(numAttempts: Int = 1) {
         assert(numAttempts > 0)
 
-        scope.launch {
+        if (!isConnectAllowed) {
+            Log.d(LOG_TAG, "Not connecting to ${peripheralLogId()}: connecting isn't allowed now")
+            return
+        }
+        // Already connected: a new coroutine would only wait for the disconnect.
+        if (peripheral.state.value is State.Connected) return
+
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            connectHoldingDeviceLock(numAttempts)
+        }
+        connectJobs.add(job)
+        job.invokeOnCompletion { connectJobs.remove(job) }
+        job.start()
+    }
+
+    /**
+     * Connects once no other Peripheral is connected to this device (see [DeviceConnectionLock]),
+     * and keeps the device locked until this connection has ended.
+     */
+    private suspend fun connectHoldingDeviceLock(numAttempts: Int) {
+        val lock = DeviceConnectionLock.instance
+        if (lock.isHeldByOther(mac, peripheral)) {
+            Log.i(LOG_TAG, "Waiting to connect to ${peripheralLogId()}: another connection to it is open")
+        }
+        lock.acquire(mac, peripheral)
+
+        try {
+            // Checked again: this may have changed while waiting for the lock.
+            if (!isConnectAllowed) {
+                Log.d(LOG_TAG, "Not connecting to ${peripheralLogId()}: connecting isn't allowed now")
+                return
+            }
+
             for (attempt in 1..numAttempts) {
-                Log.d(LOG_TAG, "Connecting to $mac (attempt $attempt / $numAttempts)")
+                Log.d(LOG_TAG, "Connecting to ${peripheralLogId()} (attempt $attempt / $numAttempts)")
                 try {
                     peripheral.connect()
-                    Log.d(LOG_TAG, "Done connecting to $mac (attempt $attempt / $numAttempts)")
+                    Log.d(LOG_TAG, "Done connecting to ${peripheralLogId()} (attempt $attempt / $numAttempts)")
 
                     break
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(LOG_TAG, "Connect Error: ${e.localizedMessage}")
                     Log.e(LOG_TAG, Log.getStackTraceString(e))
                 }
             }
+
+            // Holds the lock while this connection lasts; returns at once if connecting failed.
+            peripheral.state.first { it is State.Disconnected }
+        } finally {
+            withContext(NonCancellable) {
+                // Another Peripheral may only connect once this one has actually disconnected, or
+                // was closed: one closed while connecting never reports Disconnected.
+                val disconnected = withTimeoutOrNull(LOCK_RELEASE_TIMEOUT_MS) {
+                    merge(
+                        peripheral.state.filter { it is State.Disconnected }.map { },
+                        flow { peripheral.scope.coroutineContext.job.join(); emit(Unit) },
+                    ).first()
+                }
+                if (disconnected == null) {
+                    Log.w(
+                        LOG_TAG,
+                        "${peripheralLogId()} still not disconnected after ${LOCK_RELEASE_TIMEOUT_MS}ms; unlocking anyway"
+                    )
+                }
+                lock.release(mac, peripheral)
+                Log.d(LOG_TAG, "Connection ended, device unlocked: ${peripheralLogId()}")
+            }
         }
     }
 
-    open fun disconnect() {
-        Log.d(LOG_TAG, "BleDevice.disconnect($mac)")
+    /**
+     * Cancels connects that haven't finished, including ones still waiting for another connection
+     * to this device to end, so they can't connect later.
+     */
+    protected fun cancelPendingConnects() {
+        connectJobs.forEach { it.cancel() }
+    }
 
+    open fun disconnect() {
+        Log.d(LOG_TAG, "BleDevice.disconnect(${peripheralLogId()})")
+        stopConnectingAndDisconnect()
+    }
+
+    /**
+     * Disconnects whatever the connection state: also stops a connect that is still in progress or
+     * waiting for another connection to this device to end. [disconnect] in subclasses only
+     * disconnects a connected device.
+     */
+    protected fun stopConnectingAndDisconnect() {
+        cancelPendingConnects()
         scope.launch {
             withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
                 peripheral.disconnect()
@@ -313,15 +407,48 @@ internal open class BleDevice(
         withContext(Dispatchers.IO) {
             try {
                 bytes = peripheral.read(characteristic)
+                rediscoveryAttempted.set(false)
+                Log.d(
+                    LOG_TAG,
+                    "Read ${description ?: characteristic} from ${peripheralLogId()}: " +
+                        "${bytes?.size} bytes [${bytes?.toSpacedHex()}]"
+                )
+            } catch (e: NoSuchElementException) {
+                // Kable found no Device Information service or characteristic in the services
+                // Android discovered; the device has them, so discovery was incomplete. Kable can't
+                // discover again on an open connection, so reconnect once to get a new discovery.
+                if (rediscoveryAttempted.compareAndSet(false, true)) {
+                    Log.w(
+                        LOG_TAG,
+                        "${description ?: characteristic} not found on ${peripheralLogId()} " +
+                            "(${e.message}); disconnecting so the next connection discovers services again"
+                    )
+                    disconnect()
+                } else {
+                    Log.w(
+                        LOG_TAG,
+                        "${description ?: characteristic} not found on ${peripheralLogId()} (${e.message})"
+                    )
+                }
             } catch (e: Exception) {
                 Log.w(
                     LOG_TAG,
-                    "Exception while reading ${description ?: characteristic}: \n${e.stackTrace}"
+                    "Exception while reading ${description ?: characteristic} from ${peripheralLogId()}",
+                    e,
                 )
             }
         }
         return bytes
     }
+
+    /**
+     * "<MAC> <class>@<Peripheral id>", so log lines show which device object and which of its
+     * Bluetooth connections (each Peripheral is a separate GATT client) did an operation.
+     */
+    protected fun peripheralLogId(): String =
+        "$mac ${this::class.simpleName}@${Integer.toHexString(System.identityHashCode(peripheral))}"
+
+    private fun ByteArray.toSpacedHex(): String = joinToString(" ") { "%02X".format(it) }
 
     private fun handleAdvertisement(advertisement: DeviceAdvertisingData) {
         remoteRssi.set(advertisement.rssi)

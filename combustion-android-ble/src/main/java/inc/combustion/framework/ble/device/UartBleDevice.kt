@@ -192,7 +192,24 @@ internal open class UartBleDevice(
         )
     }
 
+    /**
+     * Set while DFU mode is on. Setting it stops a connect still in progress: [disconnect] only
+     * disconnects a connected device, so a Node still connecting when DFU mode started would
+     * otherwise finish connecting alongside the DFU connection.
+     */
+    @Volatile
     var isInDfuMode: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                Log.d(LOG_TAG, "DFU mode on: stopping any connection to ${peripheralLogId()}")
+                stopConnectingAndDisconnect()
+            }
+        }
+
+    /** During DFU mode only the DFU connection to the device may be open. */
+    override val isConnectAllowed: Boolean
+        get() = !isInDfuMode
 
     fun writeUartCharacteristic(data: ByteArray) {
         if (isConnected.get()) {

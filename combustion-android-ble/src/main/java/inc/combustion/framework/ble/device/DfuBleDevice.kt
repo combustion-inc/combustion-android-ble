@@ -255,11 +255,20 @@ internal class DfuBleDevice(
     override fun finish() {
         DfuServiceListenerHelper.unregisterProgressListener(context, this)
 
-        // Only disconnect if there's not a DFU operation in progress.
-        super.finish(
-            jobKey = null,
+        // During a DFU operation the Nordic library manages the connection, so leave it alone.
+        val isIdle =
             performDfuDelegate.internalDfuState.status == PerformDfuDelegate.InternalDfuState.Status.IDLE
-        )
+        super.finish(jobKey = null, disconnect = false)
+
+        // DfuManager creates a new DfuBleDevice each time DFU mode starts, so a finished one is
+        // never used again. Closing the Peripheral drops its connection and makes any later
+        // connect() fail, so a connect() started by a late advertisement can't leave a connection
+        // open that nothing would close.
+        if (isIdle) {
+            Log.d(LOG_TAG, "DfuBleDevice.finish(): closing ${peripheralLogId()}")
+            cancelPendingConnects()
+            peripheral.close()
+        }
     }
 
     override fun performDfu(file: Uri, completionHandler: (Boolean) -> Unit) {
