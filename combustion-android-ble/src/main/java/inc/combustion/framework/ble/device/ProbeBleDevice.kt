@@ -153,6 +153,8 @@ internal class ProbeBleDevice(
 
     private var probeStatusJob: Job? = null
 
+    // set by the ProbeManager, read by the UART coroutine
+    @Volatile
     private var logResponseCallback: (suspend (ProbeLogResponse) -> Unit)? = null
 
     private val silenceAlarmsHandler = UartBleDevice.MessageCompletionHandler()
@@ -361,11 +363,11 @@ internal class ProbeBleDevice(
             job = uart.scope.launch(
                 CoroutineName("$serialNumber.observeUartResponses"),
             ) {
-                withContext(Dispatchers.Main) {
-                    uart.observeUartCharacteristic { data ->
-                        callback?.let {
-                            it(Response.fromData(data.toUByteArray()))
-                        }
+                // Parsed and handled on this collecting coroutine, not the main thread: it runs for
+                // every UART message. One collector per link keeps the messages in order.
+                uart.observeUartCharacteristic { data ->
+                    callback?.let {
+                        it(Response.fromData(data.toUByteArray()))
                     }
                 }
             }

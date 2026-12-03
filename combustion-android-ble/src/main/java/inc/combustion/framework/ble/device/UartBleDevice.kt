@@ -97,7 +97,9 @@ internal open class UartBleDevice(
 
         // Reflects the most recently registered request ID for callers that inspect this after
         // wait() -- not a reliable "the" pending request ID once more than one can be pending at
-        // once, but no existing caller relies on it for anything beyond that.
+        // once, but no existing caller relies on it for anything beyond that. Volatile: handled()
+        // clears it on the UART coroutine, while send* functions read it on the caller's thread.
+        @Volatile
         var requestId: UInt? = null
             private set
 

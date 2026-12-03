@@ -353,7 +353,9 @@ internal class GaugeManager(
         status: GaugeStatus,
         simulated: Boolean = simulatedDevice != null,
     ) {
-        Log.v(LOG_TAG, "GaugeManager.handleStatus: $serialNumber $status")
+        if (DebugSettings.DEBUG_LOG_DEVICE_STATUS) {
+            Log.v(LOG_TAG, "GaugeManager.handleStatus: $serialNumber $status")
+        }
 
         // since status from gauge with no sensor currently does not trigger a status update, we need to
         // update statusNotificationsMonitor before check
