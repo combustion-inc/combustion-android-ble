@@ -195,9 +195,9 @@ internal class WiFiNodesManager(
                         // so this is unexpected and reported.
                         val node = getNodeDevice(deviceId)
                         if (node == null) {
-                            val message = "Skipping WiFi check for unknown node $deviceId"
-                            Log.w(LOG_TAG, message)
-                            reportNonFatal(IllegalStateException(message))
+                            Log.w(LOG_TAG, "Skipping WiFi check for unknown node $deviceId")
+                            // Without the device ID: it's the Node's MAC address.
+                            reportNonFatal(IllegalStateException("Skipping WiFi check for an unknown node"))
                             return@forEach
                         }
                         updateConnectedWiFiNodes(node)

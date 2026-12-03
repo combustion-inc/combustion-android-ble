@@ -134,12 +134,13 @@ internal open class DeviceInformationBleDevice(
     private fun reportWrongSerialNumber(value: String) {
         // The value shows where it came from: a hardware revision such as "V1.0-A1" means the read
         // got another characteristic's reply.
-        val message = "Ignoring serial number '$value' (${value.toByteArray().size} bytes) read " +
-            "from $mac ($productType): not a $productType serial number"
-        Log.w(LOG_TAG, message)
+        val problem = "serial number '$value' (${value.toByteArray().size} bytes) isn't a " +
+            "$productType serial number; ignoring it"
+        Log.w(LOG_TAG, "$mac: $problem")
+        // Without the MAC address: it identifies a user's device, and the value is what matters.
         if (reportedWrongSerialNumbers.add("$mac:$value")) {
             AnalyticsTracker.instance.trackExceptionEvent(
-                ExceptionEvent.NonFatalException(IllegalStateException(message))
+                ExceptionEvent.NonFatalException(IllegalStateException(problem))
             )
         }
     }

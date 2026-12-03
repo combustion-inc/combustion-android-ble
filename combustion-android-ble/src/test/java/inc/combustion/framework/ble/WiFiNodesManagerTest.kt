@@ -426,7 +426,7 @@ class WiFiNodesManagerTest {
             verify(exactly = 1) { node.sendFeatureFlagRequest(any(), any()) }
             // Only the unknown ID is reported as a non-fatal.
             assertEquals(1, reportedMessages.size)
-            assertTrue(reportedMessages.single().contains("unknown node removed-node"))
+            assertEquals("Skipping WiFi check for an unknown node", reportedMessages.single())
         }
 
     /**

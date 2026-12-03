@@ -33,6 +33,8 @@ import android.bluetooth.BluetoothAdapter
 import android.util.Log
 import com.juul.kable.*
 import inc.combustion.framework.LOG_TAG
+import inc.combustion.framework.analytics.AnalyticsTracker
+import inc.combustion.framework.analytics.ExceptionEvent
 import inc.combustion.framework.ble.IdleMonitor
 import inc.combustion.framework.ble.JobManager
 import inc.combustion.framework.ble.scanning.DeviceAdvertisingData
@@ -130,6 +132,10 @@ internal open class BleDevice(
      */
     private val rediscoveryAttempted = AtomicBoolean(false)
 
+    /** What this connection is for, in reports that leave out the MAC address. */
+    protected open val connectionKind: String
+        get() = "connection"
+
     /** False while [connect] must not connect; checked again once the device lock is held. */
     protected open val isConnectAllowed: Boolean
         get() = true
@@ -216,9 +222,17 @@ internal open class BleDevice(
                     ).first()
                 }
                 if (disconnected == null) {
-                    Log.w(
-                        LOG_TAG,
-                        "${peripheralLogId()} still not disconnected after ${LOCK_RELEASE_TIMEOUT_MS}ms; unlocking anyway"
+                    // Another connection to this device may now open while this one is still open.
+                    // Reported so Crashlytics shows whether, and for which devices, this happens.
+                    val problem = "still not disconnected after ${LOCK_RELEASE_TIMEOUT_MS}ms " +
+                        "(state ${stateNameOf(peripheral.state.value)}); unlocking anyway"
+                    Log.w(LOG_TAG, "${peripheralLogId()} $problem")
+                    // Without the MAC address or connection id: they identify a user's device and
+                    // say nothing across users.
+                    AnalyticsTracker.instance.trackExceptionEvent(
+                        ExceptionEvent.NonFatalException(
+                            IllegalStateException("$productType $connectionKind $problem")
+                        )
                     )
                 }
                 lock.release(mac, peripheral)
@@ -447,6 +461,17 @@ internal open class BleDevice(
      */
     protected fun peripheralLogId(): String =
         "$mac ${this::class.simpleName}@${Integer.toHexString(System.identityHashCode(peripheral))}"
+
+    /** Kable's [state] by name: its objects print as class names, which R8 obfuscates. */
+    private fun stateNameOf(state: State): String =
+        when (state) {
+            State.Connecting.Bluetooth -> "Connecting.Bluetooth"
+            State.Connecting.Services -> "Connecting.Services"
+            State.Connecting.Observes -> "Connecting.Observes"
+            is State.Connected -> "Connected"
+            State.Disconnecting -> "Disconnecting"
+            is State.Disconnected -> "Disconnected"
+        }
 
     private fun ByteArray.toSpacedHex(): String = joinToString(" ") { "%02X".format(it) }
 

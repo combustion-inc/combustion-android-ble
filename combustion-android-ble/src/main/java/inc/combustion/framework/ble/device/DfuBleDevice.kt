@@ -252,6 +252,9 @@ internal class DfuBleDevice(
         connect()
     }
 
+    override val connectionKind: String
+        get() = "firmware update connection"
+
     override fun finish() {
         DfuServiceListenerHelper.unregisterProgressListener(context, this)
 
