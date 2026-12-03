@@ -108,13 +108,21 @@ internal open class DeviceInformationBleDevice(
 
     override fun finish(jobKey: String?, disconnect: Boolean) {
         super.finish(jobKey, disconnect)
-
-        // A device that isn't connected yet is skipped by disconnect(). If it's still connecting,
-        // it would connect anyway and keep the device locked (see DeviceConnectionLock) with
-        // nothing left to disconnect it, so stop that connect too.
-        if (disconnect && !isConnectionHeld && !isConnected.get()) {
-            stopConnectingAndDisconnect()
+        if (disconnect) {
+            stopConnecting()
         }
+    }
+
+    /**
+     * Stops a connect that hasn't finished: in progress, or waiting for another connection to this
+     * device to end. Does nothing to a connected device or a held connection. For a device being
+     * finished or removed: [disconnect] skips a device that isn't connected yet, which would then
+     * connect with nothing left to disconnect it, and keep the device locked (see
+     * DeviceConnectionLock).
+     */
+    fun stopConnecting() {
+        if (isConnectionHeld || isConnected.get()) return
+        stopConnectingAndDisconnect()
     }
 
     suspend fun readSerialNumber() {

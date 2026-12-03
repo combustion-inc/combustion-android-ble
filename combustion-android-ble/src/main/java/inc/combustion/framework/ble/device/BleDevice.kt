@@ -51,7 +51,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.ExperimentalUuidApi
@@ -123,8 +123,12 @@ internal open class BleDevice(
     private val remoteRssi = AtomicInteger(0)
     private val connectionMonitor = IdleMonitor()
 
-    /** Coroutines started by [connect] that haven't finished; see [cancelPendingConnects]. */
-    private val connectJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+    /**
+     * The coroutine started by [connect], while it runs: it waits for the device lock, connects,
+     * then holds the lock until the connection ends. At most one per device; see
+     * [cancelPendingConnects].
+     */
+    private val connectJob = AtomicReference<Job?>(null)
 
     /**
      * Set once a disconnect was started so the next connection discovers services again (see
@@ -167,12 +171,26 @@ internal open class BleDevice(
         }
         // Already connected: a new coroutine would only wait for the disconnect.
         if (peripheral.state.value is State.Connected) return
+        // Already has a connect coroutine; checked again below, atomically.
+        if (connectJob.get().isRunningUncancelled()) return
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
             connectHoldingDeviceLock(numAttempts)
         }
-        connectJobs.add(job)
-        job.invokeOnCompletion { connectJobs.remove(job) }
+        // One connect coroutine per device. Otherwise each call while waiting for the device lock
+        // (e.g. one per advertisement) would queue another, and the queued ones would connect on
+        // their own after later disconnects, skipping their callers' checks. One that's been
+        // cancelled (by a disconnect) but is still waiting for its connection to end is replaced,
+        // so it doesn't block later connects.
+        while (true) {
+            val current = connectJob.get()
+            if (current.isRunningUncancelled()) {
+                job.cancel()
+                return
+            }
+            if (connectJob.compareAndSet(current, job)) break
+        }
+        job.invokeOnCompletion { connectJob.compareAndSet(job, null) }
         job.start()
     }
 
@@ -241,12 +259,16 @@ internal open class BleDevice(
         }
     }
 
+    /** True for a coroutine that is still running and hasn't been cancelled. */
+    private fun Job?.isRunningUncancelled(): Boolean = this != null && isActive && !isCancelled
+
     /**
-     * Cancels connects that haven't finished, including ones still waiting for another connection
-     * to this device to end, so they can't connect later.
+     * Cancels the connect coroutine, including one still waiting for another connection to this
+     * device to end, so it can't connect later. One already connected keeps the lock until its
+     * connection has ended.
      */
     protected fun cancelPendingConnects() {
-        connectJobs.forEach { it.cancel() }
+        connectJob.get()?.cancel()
     }
 
     open fun disconnect() {

@@ -30,6 +30,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -72,6 +73,26 @@ class DeviceConnectionLockTest {
 
         lock.release(mac, first)
         assertFalse(lock.isHeldByOther(mac, second))
+    }
+
+    @Test
+    fun `several waits by the same owner all get the device once it's free`() = runTest {
+        val lock = DeviceConnectionLock()
+        lock.acquire(mac, first)
+
+        var acquired = 0
+        repeat(3) {
+            launch {
+                lock.acquire(mac, second)
+                acquired++
+            }
+        }
+        runCurrent()
+        assertEquals(0, acquired)
+
+        lock.release(mac, first)
+        runCurrent()
+        assertEquals(3, acquired)
     }
 
     @Test

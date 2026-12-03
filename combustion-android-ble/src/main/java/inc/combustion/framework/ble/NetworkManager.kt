@@ -945,6 +945,7 @@ internal class NetworkManager(
         probeManagers.clear()
         gaugeManagers.clear()
         engineManagers.clear()
+        devices.snapshotValues().forEach(::stopConnecting)
         devices.clear()
         meatNetLinks.clear()
         proximityDevices.clear()
@@ -1575,7 +1576,7 @@ internal class NetworkManager(
                 deviceHolder.repeater.clearNodeHybridDevice()
             } else {
                 // Remove the device from the device list -- this should be the last reference to the held device.
-                devices.remove(it)
+                devices.remove(it)?.let(::stopConnecting)
             }
         }
 
@@ -1587,6 +1588,17 @@ internal class NetworkManager(
                 else -> DeviceDiscoveryEvent.ProbeRemoved(serialNumber)
             }
         )
+    }
+
+    /**
+     * Stops a removed device's connect that hasn't finished (see
+     * DeviceInformationBleDevice.stopConnecting).
+     */
+    private fun stopConnecting(holder: DeviceHolder) {
+        when (holder) {
+            is DeviceHolder.ProbeHolder -> holder.probe.stopConnecting()
+            is DeviceHolder.RepeaterHolder -> holder.repeater.getDevice().stopConnecting()
+        }
     }
 
     private val NodeBleDevice.gaugeHybridDevice: GaugeBleDevice?

@@ -71,7 +71,9 @@ internal class DeviceConnectionLock {
             }
             if (acquired) return
 
-            holders.first { it[mac] == null }
+            // Also wakes when this owner already holds it: StateFlow delivers only the latest value,
+            // so a free moment can be missed if another call by the same owner takes it first.
+            holders.first { it[mac].let { holder -> holder == null || holder.owner === owner } }
         }
     }
 
