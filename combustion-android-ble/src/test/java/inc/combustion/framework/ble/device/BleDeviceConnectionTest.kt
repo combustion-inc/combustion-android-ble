@@ -30,6 +30,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.os.ParcelUuid
+import android.util.Log
 import com.juul.kable.Characteristic
 import com.juul.kable.Peripheral
 import com.juul.kable.State
@@ -46,6 +47,8 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.unmockkAll
+import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -97,7 +100,14 @@ class BleDeviceConnectionTest {
                 connectCalls++
                 if (closed) throw IllegalStateException("closed")
                 state.value = State.Connecting.Bluetooth
-                if (holdConnect) connectGate.await()
+                if (holdConnect) {
+                    try {
+                        connectGate.await()
+                    } catch (e: CancellationException) {
+                        // Kable 0.42.0 reports a cancelled connect this way.
+                        throw IllegalStateException("Cannot connect peripheral that has been cancelled", e)
+                    }
+                }
                 if (state.value is State.Disconnected) {
                     throw IllegalStateException("disconnected while connecting")
                 }
@@ -138,6 +148,8 @@ class BleDeviceConnectionTest {
 
     @Before
     fun setup() {
+        mockkStatic(Log::class)
+        every { Log.e(any(), any()) } returns 0
         every { adapter.getRemoteDevice(any<String>()) } returns mockk<BluetoothDevice>(relaxed = true)
         mockkStatic("com.juul.kable.PeripheralKt")
         every { com.juul.kable.Peripheral(any<BluetoothDevice>(), any()) } answers {
@@ -274,6 +286,22 @@ class BleDeviceConnectionTest {
         runCurrent()
 
         assertTrue(fake.state.value is State.Connected)
+    }
+
+    @Test
+    fun `a connect we cancel isn't logged as a connect error`() = runTest {
+        val (device, fake) = uartDevice(newMac())
+        fake.holdConnect = true
+        device.connect()
+        runCurrent()
+
+        device.isInDfuMode = true
+        runCurrent()
+
+        // The connect was in progress and was stopped.
+        assertEquals(1, fake.connectCalls)
+        assertTrue(fake.state.value is State.Disconnected)
+        verify(exactly = 0) { Log.e(any(), match<String> { it.startsWith("Connect Error") }) }
     }
 
     @Test

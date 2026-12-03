@@ -222,6 +222,10 @@ internal open class BleDevice(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    // A connect we cancelled ourselves comes back from Kable 0.42.0 as an
+                    // IllegalStateException (fixed in Kable 0.43.0); stop quietly instead of
+                    // logging it as an error.
+                    currentCoroutineContext().ensureActive()
                     Log.e(LOG_TAG, "Connect Error: ${e.localizedMessage}")
                     Log.e(LOG_TAG, Log.getStackTraceString(e))
                 }
