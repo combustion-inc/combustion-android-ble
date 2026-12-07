@@ -363,8 +363,6 @@ internal class ProbeBleDevice(
             job = uart.scope.launch(
                 CoroutineName("$serialNumber.observeUartResponses"),
             ) {
-                // Parsed and handled on this collecting coroutine, not the main thread: it runs for
-                // every UART message. One collector per link keeps the messages in order.
                 uart.observeUartCharacteristic { data ->
                     callback?.let {
                         it(Response.fromData(data.toUByteArray()))

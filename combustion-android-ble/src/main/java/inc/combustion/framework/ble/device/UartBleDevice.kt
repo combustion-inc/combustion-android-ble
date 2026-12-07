@@ -225,6 +225,11 @@ internal open class UartBleDevice(
         }
     }
 
+    /**
+     * Calls [callback] for each message from the device, on the coroutine that calls this function.
+     * Parse and handle the message in [callback] rather than switching to the main thread: it runs
+     * for every UART message. One collector per link keeps the messages in order.
+     */
     suspend fun observeUartCharacteristic(callback: (suspend (data: UByteArray) -> Unit)?) {
         peripheral.observe(UART_TX_CHARACTERISTIC)
             .onCompletion {

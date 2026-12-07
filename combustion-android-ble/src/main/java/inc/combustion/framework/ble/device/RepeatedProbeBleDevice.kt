@@ -72,8 +72,6 @@ internal class RepeatedProbeBleDevice(
     @Volatile
     private var logResponseCallback: (suspend (ProbeLogResponse) -> Unit)? = null
 
-    private var _deviceInfoSerialNumber: String? = null
-
     // written by response callbacks on the UART coroutine, read from any thread
     @Volatile
     private var _deviceInfoFirmwareVersion: FirmwareVersion? = null
@@ -128,6 +126,8 @@ internal class RepeatedProbeBleDevice(
     // repeater connection state; written by the node timeout loop, read from any thread
     @Volatile
     private var routeIsAvailable = true
+    // The Node's connection state; written by the connection-state collector, read from any thread
+    @Volatile
     private var _connectionState: DeviceConnectionState = uart.connectionState
     override val connectionState: DeviceConnectionState
         get() {
@@ -137,10 +137,10 @@ internal class RepeatedProbeBleDevice(
             }
         }
 
-    // device information service values from the repeated probe's node.
+    // Device information values of the probe, not of the Node that relays it.
     override val deviceInfoSerialNumber: String?
         get() {
-            return _deviceInfoSerialNumber
+            return serialNumber
         }
     override val deviceInfoFirmwareVersion: FirmwareVersion?
         get() {
@@ -497,8 +497,6 @@ internal class RepeatedProbeBleDevice(
         uart.jobManager.addJob(
             key = serialNumber,
             job = uart.scope.launch(CoroutineName("${serialNumber}.observeUartMessages")) {
-                // Parsed and handled on this collecting coroutine, not the main thread: it runs for
-                // every UART message. One collector per link keeps the messages in order.
                 uart.observeUartCharacteristic { data ->
                     callback?.let {
                         val message = NodeUARTMessage.fromData(data.toUByteArray())

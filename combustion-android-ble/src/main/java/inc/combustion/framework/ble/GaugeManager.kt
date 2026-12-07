@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * This class is responsible for managing and arbitrating the data links to a gauge.
@@ -323,7 +324,9 @@ internal class GaugeManager(
         ) ?: run {
             val nodeLinks = arbitrator.connectedNodeLinks
             if (nodeLinks.isNotEmpty()) {
-                val handledSequenceNumbers = mutableSetOf<UInt>()
+                // Concurrent, with add() as the check: each Node's responses arrive on that Node's
+                // own UART coroutine, so two Nodes can deliver the same record at the same time.
+                val handledSequenceNumbers = ConcurrentHashMap.newKeySet<UInt>()
                 nodeLinks.forEach { node ->
                     node.sendGaugeLogRequest(
                         serialNumber,
@@ -331,8 +334,7 @@ internal class GaugeManager(
                         endSequenceNumber,
                         requestId,
                     ) {
-                        if (!handledSequenceNumbers.contains(it.sequenceNumber)) {
-                            handledSequenceNumbers.add(it.sequenceNumber)
+                        if (handledSequenceNumbers.add(it.sequenceNumber)) {
                             callback(it)
                         }
                     }

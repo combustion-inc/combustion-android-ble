@@ -1,6 +1,6 @@
 /*
  * Project: Combustion Inc. Android Framework
- * File: FirstCompletion.kt
+ * File: AnySuccessCompletion.kt
  * Author:
  *
  * MIT License
@@ -32,19 +32,32 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Passes only the first of several results to an app's completion handler, on the main thread.
- * For a command sent over several links at once, whose responses can arrive at the same time on
- * the links' own UART coroutines.
+ * Tells an app's completion handler, on the main thread, whether any of several links succeeded:
+ * true as soon as one succeeds, false once all of them have failed or timed out. For a command
+ * sent over several links at once, whose responses can arrive at the same time on the links' own
+ * UART coroutines. Each link must call [complete] exactly once. With no links, call it once with
+ * true.
  */
-internal class FirstCompletion(
+internal class AnySuccessCompletion(
     private val scope: CoroutineScope,
+    linkCount: Int,
     private val completionHandler: ((Boolean) -> Unit)?,
 ) {
     private val completed = AtomicBoolean(false)
+    private val linksLeft = AtomicInteger(linkCount)
 
     fun complete(success: Boolean) {
+        // Only failures count down, so reaching zero means no link succeeded. Counting successes
+        // too would let the last failure report false before a concurrent success reports true.
+        if (success || linksLeft.decrementAndGet() == 0) {
+            report(success)
+        }
+    }
+
+    private fun report(success: Boolean) {
         if (!completed.compareAndSet(false, true)) return
         completionHandler?.let { handler ->
             scope.launch(Dispatchers.Main.immediate) { handler(success) }

@@ -1,6 +1,6 @@
 /*
  * Project: Combustion Inc. Android Framework
- * File: FirstCompletionTest.kt
+ * File: AnySuccessCompletionTest.kt
  * Author:
  *
  * MIT License
@@ -45,7 +45,7 @@ import org.junit.Test
 import java.util.Collections
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class FirstCompletionTest {
+class AnySuccessCompletionTest {
     private val mainDispatcher = StandardTestDispatcher()
 
     @Before
@@ -59,15 +59,56 @@ class FirstCompletionTest {
     }
 
     @Test
-    fun `only the first result reaches the handler`() = runTest(mainDispatcher) {
+    fun `a success after a failure reaches the handler as success`() = runTest(mainDispatcher) {
         val results = mutableListOf<Boolean>()
-        val completion = FirstCompletion(this, completionHandler = { results.add(it) })
+        val completion = AnySuccessCompletion(this, linkCount = 2) { results.add(it) }
 
         completion.complete(false)
+        advanceUntilIdle()
+        assertEquals(emptyList<Boolean>(), results)
+
         completion.complete(true)
         advanceUntilIdle()
+        assertEquals(listOf(true), results)
+    }
 
-        assertEquals(listOf(false), results)
+    @Test
+    fun `the first success reaches the handler and later results are ignored`() =
+        runTest(mainDispatcher) {
+            val results = mutableListOf<Boolean>()
+            val completion = AnySuccessCompletion(this, linkCount = 3) { results.add(it) }
+
+            completion.complete(true)
+            completion.complete(false)
+            completion.complete(true)
+            advanceUntilIdle()
+
+            assertEquals(listOf(true), results)
+        }
+
+    @Test
+    fun `failure reaches the handler once, after every link has failed`() =
+        runTest(mainDispatcher) {
+            val results = mutableListOf<Boolean>()
+            val completion = AnySuccessCompletion(this, linkCount = 3) { results.add(it) }
+
+            completion.complete(false)
+            completion.complete(false)
+            advanceUntilIdle()
+            assertEquals(emptyList<Boolean>(), results)
+
+            completion.complete(false)
+            advanceUntilIdle()
+            assertEquals(listOf(false), results)
+        }
+
+    @Test
+    fun `with no links, a success reaches the handler`() = runTest(mainDispatcher) {
+        val results = mutableListOf<Boolean>()
+        AnySuccessCompletion(this, linkCount = 0) { results.add(it) }.complete(true)
+        advanceUntilIdle()
+
+        assertEquals(listOf(true), results)
     }
 
     @Test
@@ -75,14 +116,46 @@ class FirstCompletionTest {
         runTest(mainDispatcher) {
             repeat(50) {
                 val results = Collections.synchronizedList(mutableListOf<Boolean>())
-                val completion = FirstCompletion(this, completionHandler = { results.add(it) })
+                val completion = AnySuccessCompletion(this, linkCount = 8) { results.add(it) }
 
                 (1..8).map {
                     async(Dispatchers.Default) { completion.complete(true) }
                 }.awaitAll()
                 advanceUntilIdle()
 
-                assertEquals(1, results.size)
+                assertEquals(listOf(true), results)
+            }
+        }
+
+    @Test
+    fun `failures arriving at the same time on several threads reach the handler once`() =
+        runTest(mainDispatcher) {
+            repeat(50) {
+                val results = Collections.synchronizedList(mutableListOf<Boolean>())
+                val completion = AnySuccessCompletion(this, linkCount = 8) { results.add(it) }
+
+                (1..8).map {
+                    async(Dispatchers.Default) { completion.complete(false) }
+                }.awaitAll()
+                advanceUntilIdle()
+
+                assertEquals(listOf(false), results)
+            }
+        }
+
+    @Test
+    fun `a success and the last failure arriving together reach the handler as success`() =
+        runTest(mainDispatcher) {
+            repeat(500) {
+                val results = Collections.synchronizedList(mutableListOf<Boolean>())
+                val completion = AnySuccessCompletion(this, linkCount = 2) { results.add(it) }
+
+                listOf(true, false).map { success ->
+                    async(Dispatchers.Default) { completion.complete(success) }
+                }.awaitAll()
+                advanceUntilIdle()
+
+                assertEquals(listOf(true), results)
             }
         }
 
@@ -90,8 +163,9 @@ class FirstCompletionTest {
     fun `the handler runs on the main dispatcher, not the caller's thread`() =
         runTest(mainDispatcher) {
             var handlerThread: Thread? = null
-            val completion = FirstCompletion(
+            val completion = AnySuccessCompletion(
                 this,
+                linkCount = 1,
                 completionHandler = { handlerThread = Thread.currentThread() },
             )
 
@@ -108,7 +182,7 @@ class FirstCompletionTest {
 
     @Test
     fun `a null handler is allowed`() = runTest(mainDispatcher) {
-        FirstCompletion(this, completionHandler = null).complete(true)
+        AnySuccessCompletion(this, linkCount = 1, completionHandler = null).complete(true)
         advanceUntilIdle()
     }
 }
