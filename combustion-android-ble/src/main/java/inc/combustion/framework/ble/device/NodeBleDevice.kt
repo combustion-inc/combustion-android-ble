@@ -379,6 +379,14 @@ internal class NodeBleDevice(
                         handleGaugeLogResponse(message)
                     }
 
+                    message is NodeSilenceAlarmsResponse -> {
+                        silenceAlarmsHandler.handled(
+                            message.success,
+                            null,
+                            message.requestId
+                        )
+                    }
+
                     message is NodeGaugeStatusRequest -> {
                         message.serialNumber?.let { serialNumber ->
                             observeGaugeStatusCallback(serialNumber, message.gaugeStatus)
