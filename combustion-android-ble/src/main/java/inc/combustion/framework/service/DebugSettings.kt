@@ -38,5 +38,9 @@ class DebugSettings {
         var DEBUG_LOG_SERVICE_LIFECYCLE = false
         var DEBUG_LOG_MESSAGE_REQUESTS = false
         var DEBUG_LOG_MESSAGE_RESPONSES = false
+
+        // Logs every probe, gauge and engine status the managers receive, built with toString()
+        // per status, so off by default.
+        var DEBUG_LOG_DEVICE_STATUS = false
     }
 }

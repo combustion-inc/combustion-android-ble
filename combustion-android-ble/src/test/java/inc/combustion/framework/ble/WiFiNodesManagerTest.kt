@@ -29,6 +29,8 @@
 package inc.combustion.framework.ble
 
 import android.util.Log
+import inc.combustion.framework.analytics.AnalyticsTracker
+import inc.combustion.framework.analytics.ExceptionEvent
 import inc.combustion.framework.ble.device.NodeBleDevice
 import inc.combustion.framework.ble.uart.meatnet.GenericNodeRequest
 import inc.combustion.framework.ble.uart.meatnet.GenericNodeResponse
@@ -38,6 +40,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -66,6 +69,7 @@ class WiFiNodesManagerTest {
         every { Log.v(any(), any()) } returns 0
         every { Log.d(any(), any()) } returns 0
         every { Log.i(any(), any()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
         every { Log.e(any(), any()) } returns 0
     }
 
@@ -389,4 +393,120 @@ class WiFiNodesManagerTest {
             assertEquals(true, result?.first)
             assertEquals(realResponse, result?.second)
         }
+
+    /**
+     * Regression test for a crash: a connection event for a Node already removed from
+     * NetworkManager's devices used to throw NotImplementedError. An unknown ID must be skipped,
+     * and the collector must keep handling later events.
+     */
+    @Test
+    fun `unknown node ID is skipped and later connection events are still handled`() =
+        runTest {
+            val nodeConnectionFlow = MutableSharedFlow<Set<String>>()
+            val deviceManager = mockk<BleManager>(relaxed = true)
+            every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
+
+            val node = mockk<NodeBleDevice>(relaxed = true)
+            every { node.deviceInfoSerialNumber } returns "device-1"
+            val (analyticsTracker, reportedMessages) = analyticsTrackerReportingMessages()
+
+            val manager = WiFiNodesManager(
+                scope = backgroundScope,
+                analyticsTracker = analyticsTracker,
+                getNodeDevice = { deviceId -> node.takeIf { deviceId == "known-node" } },
+            )
+            manager.subscribeToNodeFlow(deviceManager)
+            runCurrent()
+
+            nodeConnectionFlow.emit(setOf("removed-node"))
+            runCurrent()
+            nodeConnectionFlow.emit(setOf("known-node"))
+            runCurrent()
+
+            verify(exactly = 1) { node.sendFeatureFlagRequest(any(), any()) }
+            // Only the unknown ID is reported as a non-fatal.
+            assertEquals(1, reportedMessages.size)
+            assertEquals("Skipping WiFi check for an unknown node", reportedMessages.single())
+        }
+
+    /**
+     * NetworkManager.unlinkDevice unsubscribes a removed device's manager before disconnecting its
+     * Nodes, so events that manager emits while finishing must no longer be handled, while other
+     * managers' events still are.
+     */
+    @Test
+    fun `after unsubscribeFromNodeFlow only that manager's connection events are ignored`() =
+        runTest {
+            val removedManagerFlow = MutableSharedFlow<Set<String>>()
+            val removedManager = mockk<BleManager>(relaxed = true)
+            every { removedManager.nodeConnectionFlow } returns removedManagerFlow
+            val otherManagerFlow = MutableSharedFlow<Set<String>>()
+            val otherManager = mockk<BleManager>(relaxed = true)
+            every { otherManager.nodeConnectionFlow } returns otherManagerFlow
+
+            val node = mockk<NodeBleDevice>(relaxed = true)
+            every { node.deviceInfoSerialNumber } returns "device-1"
+
+            val manager = WiFiNodesManager(
+                scope = backgroundScope,
+                getNodeDevice = { node },
+            )
+            manager.subscribeToNodeFlow(removedManager)
+            manager.subscribeToNodeFlow(otherManager)
+            runCurrent()
+
+            manager.unsubscribeFromNodeFlow(removedManager)
+            runCurrent()
+
+            removedManagerFlow.emit(setOf("node-1"))
+            runCurrent()
+            verify(exactly = 0) { node.sendFeatureFlagRequest(any(), any()) }
+
+            otherManagerFlow.emit(setOf("node-1"))
+            runCurrent()
+            verify(exactly = 1) { node.sendFeatureFlagRequest(any(), any()) }
+        }
+
+    /**
+     * NetworkManager.clearDevices calls clear before finishing any manager, so no connection
+     * events may be handled afterwards.
+     */
+    @Test
+    fun `after clear no manager's connection events are handled`() =
+        runTest {
+            val nodeConnectionFlow = MutableSharedFlow<Set<String>>()
+            val deviceManager = mockk<BleManager>(relaxed = true)
+            every { deviceManager.nodeConnectionFlow } returns nodeConnectionFlow
+
+            val node = mockk<NodeBleDevice>(relaxed = true)
+            every { node.deviceInfoSerialNumber } returns "device-1"
+
+            val manager = WiFiNodesManager(
+                scope = backgroundScope,
+                getNodeDevice = { node },
+            )
+            manager.subscribeToNodeFlow(deviceManager)
+            runCurrent()
+
+            manager.clear()
+            runCurrent()
+
+            nodeConnectionFlow.emit(setOf("node-1"))
+            runCurrent()
+            verify(exactly = 0) { node.sendFeatureFlagRequest(any(), any()) }
+        }
+
+    /**
+     * Returns a mock [AnalyticsTracker] and the messages of the non-fatal exceptions reported to
+     * it, in order.
+     */
+    private fun analyticsTrackerReportingMessages(): Pair<AnalyticsTracker, List<String>> {
+        val analyticsTracker = mockk<AnalyticsTracker>(relaxed = true)
+        val reportedMessages = mutableListOf<String>()
+        every { analyticsTracker.trackExceptionEvent(any()) } answers {
+            val event = firstArg<ExceptionEvent>()
+            reportedMessages.add((event as ExceptionEvent.NonFatalException).exception.message.orEmpty())
+        }
+        return analyticsTracker to reportedMessages
+    }
 }

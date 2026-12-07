@@ -195,12 +195,10 @@ internal class NetworkManager(
     private var proximityDevices = ConcurrentSnapshotMap<String, ProximityDevice>()
     private val wifiNodesManager = WiFiNodesManager(
         scope = scope,
+        // Null for a probe, or for a Node already removed from devices (unlinkDevice,
+        // clearDevices) by the time its connection event is handled.
         getNodeDevice = { deviceId ->
-            when (val node = devices[deviceId]) {
-                is DeviceHolder.ProbeHolder -> NOT_IMPLEMENTED("getNodeDevice is not implemented for probe with id = $deviceId, type = ${node.probe.productType}, and serialNumber = ${node.probe.serialNumber}")
-                is DeviceHolder.RepeaterHolder -> node.repeater
-                else -> NOT_IMPLEMENTED("getNodeDevice is not implemented for unknown device $node with id = $deviceId")
-            }
+            (devices[deviceId] as? DeviceHolder.RepeaterHolder)?.repeater
         },
     )
     private val nodeLinkingManager = NodeLinkingManager(
@@ -757,42 +755,40 @@ internal class NetworkManager(
     }
 
     internal fun silenceAllAlarms(completionHandler: ((Boolean) -> Unit)?) {
-        var handled = false
-
         val connectedRepeaterNodes = devices.getRepeaterNodes()
             .filter {
                 it.isConnected
             }
+        val connectedProbes = devices.getProbes().filter {
+            it.isConnected
+        }
+        val completion = AnySuccessCompletion(
+            scope,
+            linkCount = connectedRepeaterNodes.size + connectedProbes.size,
+            completionHandler,
+        )
+
         if (connectedRepeaterNodes.isNotEmpty()) {
             val requestId = Random.nextUInt()
             connectedRepeaterNodes.forEach { node ->
                 node.silenceAllAlarms(
                     reqId = requestId,
                 ) { success, _ ->
-                    if (!handled) {
-                        handled = true
-                        completionHandler?.invoke(success)
-                    }
+                    completion.complete(success)
                 }
             }
         }
 
-        val connectedProbes = devices.getProbes().filter {
-            it.isConnected
-        }
         if (connectedProbes.isNotEmpty()) {
             connectedProbes.forEach { probe ->
                 probe.silenceProbeAlarms { success, _ ->
-                    if (!handled) {
-                        handled = true
-                        completionHandler?.invoke(success)
-                    }
+                    completion.complete(success)
                 }
             }
         }
 
         if (connectedRepeaterNodes.isEmpty() && connectedProbes.isEmpty()) {
-            completionHandler?.invoke(true)
+            completion.complete(true)
         }
     }
 
@@ -934,7 +930,10 @@ internal class NetworkManager(
 
     @ExperimentalCoroutinesApi
     fun clearDevices() {
-        // First, while the Node devices are still known: releases and disconnects held Nodes.
+        // Before anything is disconnected or removed: stops handling Node connection events, which
+        // would otherwise be handled after the Nodes are gone.
+        wifiNodesManager.clear()
+        // Then, while the Node devices are still known: releases and disconnects held Nodes.
         nodeConnectionManager.clear()
         (probeManagers.snapshot() + gaugeManagers.snapshot() + engineManagers.snapshot()).forEach { (_, manager) -> manager.finish() }
         probeIdManager.clear()
@@ -944,10 +943,10 @@ internal class NetworkManager(
         probeManagers.clear()
         gaugeManagers.clear()
         engineManagers.clear()
+        devices.snapshotValues().forEach(::stopConnecting)
         devices.clear()
         meatNetLinks.clear()
         proximityDevices.clear()
-        wifiNodesManager.clear()
         nodeLinkingManager.clear()
 
         // clear the discovered probes flow
@@ -1489,6 +1488,10 @@ internal class NetworkManager(
             ?: gaugeManagers.remove(serialNumber)
             ?: engineManagers.remove(serialNumber)
 
+        // Before its Nodes are disconnected and removed below: connection events the manager
+        // emits from here on would otherwise be handled after its Nodes are gone.
+        deviceManager?.let { wifiNodesManager.unsubscribeFromNodeFlow(it) }
+
         // Remove from id-conflict tracking
         if (deviceManager is ProbeManager) {
             probeIdManager.removeDevice(serialNumber)
@@ -1571,7 +1574,7 @@ internal class NetworkManager(
                 deviceHolder.repeater.clearNodeHybridDevice()
             } else {
                 // Remove the device from the device list -- this should be the last reference to the held device.
-                devices.remove(it)
+                devices.remove(it)?.let(::stopConnecting)
             }
         }
 
@@ -1583,6 +1586,17 @@ internal class NetworkManager(
                 else -> DeviceDiscoveryEvent.ProbeRemoved(serialNumber)
             }
         )
+    }
+
+    /**
+     * Stops a removed device's connect that hasn't finished (see
+     * DeviceInformationBleDevice.stopConnecting).
+     */
+    private fun stopConnecting(holder: DeviceHolder) {
+        when (holder) {
+            is DeviceHolder.ProbeHolder -> holder.probe.stopConnecting()
+            is DeviceHolder.RepeaterHolder -> holder.repeater.getDevice().stopConnecting()
+        }
     }
 
     private val NodeBleDevice.gaugeHybridDevice: GaugeBleDevice?

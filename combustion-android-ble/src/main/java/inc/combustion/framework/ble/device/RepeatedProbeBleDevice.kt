@@ -65,13 +65,19 @@ internal class RepeatedProbeBleDevice(
     // TODO: Why is this a map? I only see probeSerialNumber being set here.
     private val advertisementForProbe = hashMapOf<String, ProbeAdvertisingData>()
 
+    // set by the ProbeManager, read by the UART coroutine for every message
+    @Volatile
     private var probeStatusCallback: (suspend (status: ProbeStatus, hopCount: UInt?) -> Unit)? =
         null
+    @Volatile
     private var logResponseCallback: (suspend (ProbeLogResponse) -> Unit)? = null
 
-    private var _deviceInfoSerialNumber: String? = null
+    // written by response callbacks on the UART coroutine, read from any thread
+    @Volatile
     private var _deviceInfoFirmwareVersion: FirmwareVersion? = null
+    @Volatile
     private var _deviceInfoHardwareRevision: String? = null
+    @Volatile
     private var _deviceInfoModelInformation: ModelInformation? = null
 
     override val advertisement: ProbeAdvertisingData?
@@ -117,8 +123,11 @@ internal class RepeatedProbeBleDevice(
             return uart.isConnectable.get()
         }
 
-    // repeater connection state
+    // repeater connection state; written by the node timeout loop, read from any thread
+    @Volatile
     private var routeIsAvailable = true
+    // The Node's connection state; written by the connection-state collector, read from any thread
+    @Volatile
     private var _connectionState: DeviceConnectionState = uart.connectionState
     override val connectionState: DeviceConnectionState
         get() {
@@ -128,10 +137,10 @@ internal class RepeatedProbeBleDevice(
             }
         }
 
-    // device information service values from the repeated probe's node.
+    // Device information values of the probe, not of the Node that relays it.
     override val deviceInfoSerialNumber: String?
         get() {
-            return _deviceInfoSerialNumber
+            return serialNumber
         }
     override val deviceInfoFirmwareVersion: FirmwareVersion?
         get() {
@@ -161,6 +170,8 @@ internal class RepeatedProbeBleDevice(
             uart.isInDfuMode = value
         }
 
+    // written by the UART collector and the advertising handler, read from any thread
+    @Volatile
     private var _hopCount: UInt = advertisement.hopCount
     override val hopCount: UInt
         get() {
@@ -487,24 +498,22 @@ internal class RepeatedProbeBleDevice(
             key = serialNumber,
             job = uart.scope.launch(CoroutineName("${serialNumber}.observeUartMessages")) {
                 uart.observeUartCharacteristic { data ->
-                    withContext(Dispatchers.Main) {
-                        callback?.let {
-                            val message = NodeUARTMessage.fromData(data.toUByteArray())
+                    callback?.let {
+                        val message = NodeUARTMessage.fromData(data.toUByteArray())
 
-                            if (INFO_LOG_MEATNET_TRACE && INFO_LOG_MEATNET_UART_TRACE) {
-                                message.forEach { uartMessage ->
-                                    MEATNET_TRACE_INCLUSION_FILTER.firstOrNull { it == uartMessage.messageId }
-                                        ?.let {
-                                            val packet = data.joinToString("") {
-                                                it.toString(16).padStart(2, '0').uppercase()
-                                            }
-                                            Log.i(LOG_TAG, "UART-RX: $packet")
+                        if (INFO_LOG_MEATNET_TRACE && INFO_LOG_MEATNET_UART_TRACE) {
+                            message.forEach { uartMessage ->
+                                MEATNET_TRACE_INCLUSION_FILTER.firstOrNull { it == uartMessage.messageId }
+                                    ?.let {
+                                        val packet = data.joinToString("") {
+                                            it.toString(16).padStart(2, '0').uppercase()
                                         }
-                                }
+                                        Log.i(LOG_TAG, "UART-RX: $packet")
+                                    }
                             }
-
-                            it(message)
                         }
+
+                        it(message)
                     }
                 }
             }

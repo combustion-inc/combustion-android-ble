@@ -153,6 +153,8 @@ internal class ProbeBleDevice(
 
     private var probeStatusJob: Job? = null
 
+    // set by the ProbeManager, read by the UART coroutine
+    @Volatile
     private var logResponseCallback: (suspend (ProbeLogResponse) -> Unit)? = null
 
     private val silenceAlarmsHandler = UartBleDevice.MessageCompletionHandler()
@@ -164,6 +166,9 @@ internal class ProbeBleDevice(
     // connection management
     override fun connect() = uart.connect()
     override fun disconnect() = uart.disconnect()
+
+    /** See [DeviceInformationBleDevice.stopConnecting]. */
+    fun stopConnecting() = uart.stopConnecting()
 
     override fun sendSessionInformationRequest(reqId: UInt?, callback: ((Boolean, Any?) -> Unit)?) {
         sessionInfoHandler.wait(uart.scope, PROBE_MESSAGE_RESPONSE_TIMEOUT_MS, null, callback)
@@ -358,11 +363,9 @@ internal class ProbeBleDevice(
             job = uart.scope.launch(
                 CoroutineName("$serialNumber.observeUartResponses"),
             ) {
-                withContext(Dispatchers.Main) {
-                    uart.observeUartCharacteristic { data ->
-                        callback?.let {
-                            it(Response.fromData(data.toUByteArray()))
-                        }
+                uart.observeUartCharacteristic { data ->
+                    callback?.let {
+                        it(Response.fromData(data.toUByteArray()))
                     }
                 }
             }

@@ -97,7 +97,9 @@ internal open class UartBleDevice(
 
         // Reflects the most recently registered request ID for callers that inspect this after
         // wait() -- not a reliable "the" pending request ID once more than one can be pending at
-        // once, but no existing caller relies on it for anything beyond that.
+        // once, but no existing caller relies on it for anything beyond that. Volatile: handled()
+        // clears it on the UART coroutine, while send* functions read it on the caller's thread.
+        @Volatile
         var requestId: UInt? = null
             private set
 
@@ -192,7 +194,24 @@ internal open class UartBleDevice(
         )
     }
 
+    /**
+     * Set while DFU mode is on. Setting it stops a connect still in progress: [disconnect] only
+     * disconnects a connected device, so a Node still connecting when DFU mode started would
+     * otherwise finish connecting alongside the DFU connection.
+     */
+    @Volatile
     var isInDfuMode: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                Log.d(LOG_TAG, "DFU mode on: stopping any connection to ${peripheralLogId()}")
+                stopConnectingAndDisconnect()
+            }
+        }
+
+    /** During DFU mode only the DFU connection to the device may be open. */
+    override val isConnectAllowed: Boolean
+        get() = !isInDfuMode
 
     fun writeUartCharacteristic(data: ByteArray) {
         if (isConnected.get()) {
@@ -206,6 +225,11 @@ internal open class UartBleDevice(
         }
     }
 
+    /**
+     * Calls [callback] for each message from the device, on the coroutine that calls this function.
+     * Parse and handle the message in [callback] rather than switching to the main thread: it runs
+     * for every UART message. One collector per link keeps the messages in order.
+     */
     suspend fun observeUartCharacteristic(callback: (suspend (data: UByteArray) -> Unit)?) {
         peripheral.observe(UART_TX_CHARACTERISTIC)
             .onCompletion {
