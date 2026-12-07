@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * This class is responsible for managing and arbitrating the data links to a gauge.
@@ -323,7 +324,9 @@ internal class GaugeManager(
         ) ?: run {
             val nodeLinks = arbitrator.connectedNodeLinks
             if (nodeLinks.isNotEmpty()) {
-                val handledSequenceNumbers = mutableSetOf<UInt>()
+                // Concurrent, with add() as the check: each Node's responses arrive on that Node's
+                // own UART coroutine, so two Nodes can deliver the same record at the same time.
+                val handledSequenceNumbers = ConcurrentHashMap.newKeySet<UInt>()
                 nodeLinks.forEach { node ->
                     node.sendGaugeLogRequest(
                         serialNumber,
@@ -331,8 +334,7 @@ internal class GaugeManager(
                         endSequenceNumber,
                         requestId,
                     ) {
-                        if (!handledSequenceNumbers.contains(it.sequenceNumber)) {
-                            handledSequenceNumbers.add(it.sequenceNumber)
+                        if (handledSequenceNumbers.add(it.sequenceNumber)) {
                             callback(it)
                         }
                     }
@@ -353,7 +355,9 @@ internal class GaugeManager(
         status: GaugeStatus,
         simulated: Boolean = simulatedDevice != null,
     ) {
-        Log.v(LOG_TAG, "GaugeManager.handleStatus: $serialNumber $status")
+        if (DebugSettings.DEBUG_LOG_DEVICE_STATUS) {
+            Log.v(LOG_TAG, "GaugeManager.handleStatus: $serialNumber $status")
+        }
 
         // since status from gauge with no sensor currently does not trigger a status update, we need to
         // update statusNotificationsMonitor before check

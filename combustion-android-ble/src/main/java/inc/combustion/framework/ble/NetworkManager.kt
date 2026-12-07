@@ -755,42 +755,40 @@ internal class NetworkManager(
     }
 
     internal fun silenceAllAlarms(completionHandler: ((Boolean) -> Unit)?) {
-        var handled = false
-
         val connectedRepeaterNodes = devices.getRepeaterNodes()
             .filter {
                 it.isConnected
             }
+        val connectedProbes = devices.getProbes().filter {
+            it.isConnected
+        }
+        val completion = AnySuccessCompletion(
+            scope,
+            linkCount = connectedRepeaterNodes.size + connectedProbes.size,
+            completionHandler,
+        )
+
         if (connectedRepeaterNodes.isNotEmpty()) {
             val requestId = Random.nextUInt()
             connectedRepeaterNodes.forEach { node ->
                 node.silenceAllAlarms(
                     reqId = requestId,
                 ) { success, _ ->
-                    if (!handled) {
-                        handled = true
-                        completionHandler?.invoke(success)
-                    }
+                    completion.complete(success)
                 }
             }
         }
 
-        val connectedProbes = devices.getProbes().filter {
-            it.isConnected
-        }
         if (connectedProbes.isNotEmpty()) {
             connectedProbes.forEach { probe ->
                 probe.silenceProbeAlarms { success, _ ->
-                    if (!handled) {
-                        handled = true
-                        completionHandler?.invoke(success)
-                    }
+                    completion.complete(success)
                 }
             }
         }
 
         if (connectedRepeaterNodes.isEmpty() && connectedProbes.isEmpty()) {
-            completionHandler?.invoke(true)
+            completion.complete(true)
         }
     }
 

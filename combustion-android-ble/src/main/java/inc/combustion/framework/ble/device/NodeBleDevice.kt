@@ -12,6 +12,7 @@ import inc.combustion.framework.ble.uart.meatnet.*
 import inc.combustion.framework.service.*
 import kotlinx.coroutines.*
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 internal class NodeBleDevice(
     mac: String,
@@ -92,10 +93,11 @@ internal class NodeBleDevice(
             uart.isConnectionHeld = value
         }
 
-    private val disconnectedCallbacks = mutableMapOf<String, () -> Unit>()
+    // Both used from this Node's UART coroutine and from other coroutines.
+    private val disconnectedCallbacks = ConcurrentHashMap<String, () -> Unit>()
 
     private val logResponseCallbackForSerialNumber =
-        mutableMapOf<String, suspend (NodeReadGaugeLogsResponse) -> Unit>()
+        ConcurrentHashMap<String, suspend (NodeReadGaugeLogsResponse) -> Unit>()
 
     override var isInDfuMode: Boolean
         get() = uart.isInDfuMode
@@ -105,7 +107,10 @@ internal class NodeBleDevice(
 
     /**
      * Representation of hybrid device's specialized abilities, device such as [GaugeBleDevice]
+     *
+     * Set by [NetworkManager], read by this Node's UART coroutine for every message.
      */
+    @Volatile
     var hybridDeviceChild: NodeHybridDevice? = null
         private set
 
@@ -319,10 +324,7 @@ internal class NodeBleDevice(
             key = uart.serialNumber,
             job = uart.scope.launch(CoroutineName("UartResponseObserver")) {
                 uart.observeUartCharacteristic { data ->
-                    val messages = NodeUARTMessage.fromData(data.toUByteArray())
-                    withContext(Dispatchers.Main) {
-                        callback.invoke(messages)
-                    }
+                    callback.invoke(NodeUARTMessage.fromData(data.toUByteArray()))
                 }
             }
         )

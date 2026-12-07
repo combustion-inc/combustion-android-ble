@@ -97,7 +97,9 @@ internal open class UartBleDevice(
 
         // Reflects the most recently registered request ID for callers that inspect this after
         // wait() -- not a reliable "the" pending request ID once more than one can be pending at
-        // once, but no existing caller relies on it for anything beyond that.
+        // once, but no existing caller relies on it for anything beyond that. Volatile: handled()
+        // clears it on the UART coroutine, while send* functions read it on the caller's thread.
+        @Volatile
         var requestId: UInt? = null
             private set
 
@@ -223,6 +225,11 @@ internal open class UartBleDevice(
         }
     }
 
+    /**
+     * Calls [callback] for each message from the device, on the coroutine that calls this function.
+     * Parse and handle the message in [callback] rather than switching to the main thread: it runs
+     * for every UART message. One collector per link keeps the messages in order.
+     */
     suspend fun observeUartCharacteristic(callback: (suspend (data: UByteArray) -> Unit)?) {
         peripheral.observe(UART_TX_CHARACTERISTIC)
             .onCompletion {

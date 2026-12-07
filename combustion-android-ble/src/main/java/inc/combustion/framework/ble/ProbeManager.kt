@@ -1183,7 +1183,9 @@ internal class ProbeManager(
         hopCount: UInt?,
         link: ProbeBleDeviceBase,
     ) {
-        Log.v(LOG_TAG, "ProbeManager.handleProbeStatus RECEIVED: $serialNumber $status")
+        if (DebugSettings.DEBUG_LOG_DEVICE_STATUS) {
+            Log.v(LOG_TAG, "ProbeManager.handleProbeStatus RECEIVED: $serialNumber $status")
+        }
         handleStatusMutex.withLock {
             // Newer probe firmware includes its session info in the status, so a new session is
             // picked up from its first status instead of waiting for a session info request (or,
@@ -1220,7 +1222,9 @@ internal class ProbeManager(
                 else -> {}
             }
             if (accepted) {
-                Log.v(LOG_TAG, "ProbeManager.handleProbeStatus: $serialNumber $status")
+                if (DebugSettings.DEBUG_LOG_DEVICE_STATUS) {
+                    Log.v(LOG_TAG, "ProbeManager.handleProbeStatus: $serialNumber $status")
+                }
 
                 var updatedProbe = _deviceFlow.value.copy(hasReceivedStatus = true)
 
