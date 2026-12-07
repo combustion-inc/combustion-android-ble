@@ -451,7 +451,7 @@ internal open class BleDevice(
                 Log.d(
                     LOG_TAG,
                     "Read ${description ?: characteristic} from ${peripheralLogId()}: " +
-                        "${bytes?.size} bytes [${bytes?.toSpacedHex()}]"
+                        "${bytes.size} bytes [${bytes.toSpacedHex()}]"
                 )
             } catch (e: NoSuchElementException) {
                 // Kable found no Device Information service or characteristic in the services
