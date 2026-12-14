@@ -67,7 +67,9 @@ class CombustionService : Service() {
     internal companion object {
         private var dfuNotificationTarget: Class<out Activity?>? = null
         private val serviceStartRequested = AtomicBoolean(false)
-        private var latestFirmware: Map<DfuProductType, Uri> = emptyMap()
+
+        @Volatile
+        var latestFirmware: Map<DfuProductType, Uri> = emptyMap()
         var serviceNotification: Notification? = null
         var notificationId = 0
         var settings: DeviceManager.Settings = DeviceManager.Settings()
@@ -85,14 +87,17 @@ class CombustionService : Service() {
                 settings = serviceSettings
                 serviceNotification = notification
                 this.dfuNotificationTarget = dfuNotificationTarget
-                this.latestFirmware = latestFirmware
+                if (latestFirmware.isNotEmpty()) {
+                    this.latestFirmware = latestFirmware
+                }
                 this.onServiceStartedCallback = onServiceStartedCallback
-                notificationId = ThreadLocalRandom.current().asKotlinRandom().nextInt()
+                notificationId = DeviceManager.serviceConfig?.notificationId
+                    ?: ThreadLocalRandom.current().asKotlinRandom().nextInt()
                 Intent(context, CombustionService::class.java).also { intent ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        serviceNotification?.let {
+                        if (serviceNotification != null || DeviceManager.serviceConfig != null) {
                             context.startForegroundService(intent)
-                        } ?: run {
+                        } else {
                             context.startService(intent)
                         }
                     } else {
@@ -118,14 +123,34 @@ class CombustionService : Service() {
         }
     }
 
-    private fun startForeground() {
-        serviceNotification?.let {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(notificationId, it, FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            } else {
-                startForeground(notificationId, it)
+    /**
+     * Makes this a foreground service with the app's notification, or the [ServiceConfig]'s when
+     * the app didn't pass one (e.g. after a restart in a new process). On a restart, a refusal by
+     * Android is reported as [ForegroundResult.REFUSED]; on a start by the app it is thrown as
+     * before, so the app sees it.
+     */
+    private fun enterForeground(isRestart: Boolean): ForegroundResult {
+        val notification = serviceNotification
+            ?: DeviceManager.serviceConfig?.let { config ->
+                notificationId = config.notificationId
+                config.notificationProvider(this).also { serviceNotification = it }
             }
+            ?: return ForegroundResult.NO_NOTIFICATION
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(notificationId, notification, FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(notificationId, notification)
+            }
+        } catch (e: RuntimeException) {
+            // A missing Bluetooth permission throws a SecurityException (Android 14+), and the
+            // background start limit a ForegroundServiceStartNotAllowedException, which is an
+            // IllegalStateException (Android 12+).
+            if (!isRestart || (e !is SecurityException && e !is IllegalStateException)) throw e
+            Log.w(LOG_TAG, "Restarted service can't become a foreground service, stopping", e)
+            return ForegroundResult.REFUSED
         }
+        return ForegroundResult.STARTED
     }
 
     private fun stopForeground() {
@@ -155,7 +180,7 @@ class CombustionService : Service() {
                 scope = serviceScope,
                 context = applicationContext,
                 adapter = bluetooth.adapter,
-                settings = settings,
+                settings = DeviceManager.settingsIfInitialized ?: settings,
             )
 
             // Allocate DFU Manager
@@ -165,8 +190,8 @@ class CombustionService : Service() {
                         serviceScope,
                         applicationContext,
                         bluetooth.adapter,
-                        dfuNotificationTarget,
-                        latestFirmware
+                        dfuNotificationTarget ?: DeviceManager.serviceConfig?.dfuNotificationTarget,
+                        latestFirmware = { latestFirmware },
                     )
             }
 
@@ -194,8 +219,25 @@ class CombustionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        startForeground()
-        return START_NOT_STICKY
+        // Android only passes a null intent when it restarts the service after killing its process.
+        val isRestart = intent == null
+        if (isRestart) {
+            Log.i(LOG_TAG, "Combustion Android Service restarted after its process was killed")
+            serviceStartRequested.set(true)
+            DeviceManager.onServiceRestarted()
+        }
+        val outcome = startCommandOutcome(
+            isRestart = isRestart,
+            foreground = enterForeground(isRestart),
+            restartIfKilled = DeviceManager.serviceConfig?.restartIfKilled == true,
+        )
+        if (outcome.stopService) {
+            if (isRestart) {
+                DeviceManager.onRestartedServiceStopped()
+            }
+            stopSelf()
+        }
+        return outcome.startMode
     }
 
     override fun onBind(intent: Intent): IBinder = binder

@@ -61,7 +61,7 @@ internal class DfuManager(
     private var context: Context,
     private var adapter: BluetoothAdapter, // TODO: Should this be nullable? Better to get from context?
     private val notificationTarget: Class<out Activity?>?,
-    private val latestFirmware: Map<DfuProductType, Uri>,
+    private val latestFirmware: () -> Map<DfuProductType, Uri>,
     private val analyticsTracker: AnalyticsTracker = AnalyticsTracker.instance,
 ) {
     private val deviceStateFlows: ConcurrentSnapshotMap<DeviceID, MutableStateFlow<DfuState>> =
@@ -329,7 +329,7 @@ internal class DfuManager(
             standardId = bootLoaderDevice.standardId,
             dfuProductType = bootLoaderDevice.dfuProductType,
         )
-        latestFirmware[retryDfuContext.dfuProductType]?.let { firmwareFile ->
+        latestFirmware()[retryDfuContext.dfuProductType]?.let { firmwareFile ->
             Log.i(
                 LOG_TAG,
                 "detected bootloader device $bootLoaderDevice is stuck in dfu - " +

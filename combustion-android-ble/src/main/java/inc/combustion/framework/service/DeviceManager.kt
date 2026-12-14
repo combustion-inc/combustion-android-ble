@@ -127,6 +127,11 @@ class DeviceManager(
         // onServiceConnected() - onServiceDisconnected()/unbindCombustionService()
         private val connected = AtomicBoolean(false)
 
+        /** The [ServiceConfig] passed to [initialize], or null if none was. */
+        @Volatile
+        internal var serviceConfig: ServiceConfig? = null
+            private set
+
         private val appApiScope =
             CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -165,11 +170,66 @@ class DeviceManager(
             settings: Settings = Settings(),
             onBound: (deviceManager: DeviceManager) -> Unit = { _ -> }
         ) {
+            initializeOnce(application, settings, serviceConfig = null, onBound)
+        }
+
+        /**
+         * Initializes the singleton, with a [ServiceConfig] that lets the service start, and
+         * restart after Android kills the app's process, without the app's UI. Call it from
+         * `Application.onCreate()`.
+         * @param application Application context.
+         * @param serviceConfig See [ServiceConfig].
+         * @param onBound Optional lambda to be called when the service is connected to an Activity.
+         */
+        fun initialize(
+            application: Application,
+            settings: Settings,
+            serviceConfig: ServiceConfig,
+            onBound: (deviceManager: DeviceManager) -> Unit = { _ -> }
+        ) {
+            initializeOnce(application, settings, serviceConfig, onBound)
+        }
+
+        private fun initializeOnce(
+            application: Application,
+            settings: Settings,
+            serviceConfig: ServiceConfig?,
+            onBound: (deviceManager: DeviceManager) -> Unit,
+        ) {
             if (!initialized.getAndSet(true)) {
                 appContext = application.applicationContext
                 onServiceBound = onBound
+                this.serviceConfig = serviceConfig
                 INSTANCE = DeviceManager(settings)
             }
+        }
+
+        /** The settings passed to [initialize], or null if it hasn't been called. */
+        internal val settingsIfInitialized: Settings?
+            get() = if (initialized.get()) INSTANCE.settings else null
+
+        /**
+         * Called by [CombustionService] when Android restarted it after killing the app's process,
+         * so [bindCombustionService] and [stopCombustionService] work on it as on a started one.
+         */
+        internal fun onServiceRestarted() {
+            serviceRunning.set(true)
+        }
+
+        /**
+         * Called by [CombustionService] when a restarted service stops itself because it can't
+         * become a foreground service, so the app's next [startCombustionService] starts it.
+         */
+        internal fun onRestartedServiceStopped() {
+            serviceRunning.set(false)
+        }
+
+        /**
+         * Sets the latest firmware for each product, used to recover a device that is stuck in
+         * its bootloader. Can be called at any time, also before the service starts.
+         */
+        fun setLatestFirmware(latestFirmware: Map<DfuProductType, Uri>) {
+            CombustionService.latestFirmware = latestFirmware
         }
 
         /**
@@ -177,8 +237,10 @@ class DeviceManager(
          * Must be called before binding service with [bindCombustionService].
          *
          * @param notification Optional notification for the service.  If provided the service is run
-         *  in the foreground.
-         * @return notification ID
+         *  in the foreground. If null and a [ServiceConfig] was passed to [initialize], the
+         *  service is run in the foreground with the config's notification.
+         * @return notification ID. If the service is already running, the [ServiceConfig]'s
+         *  notification ID, or 0 without a config.
          */
         fun startCombustionService(
             notification: Notification?,
@@ -188,7 +250,7 @@ class DeviceManager(
         ): Int {
             if (serviceRunning.get()) {
                 Log.w(LOG_TAG, "Start Service: service already started")
-                return 0
+                return serviceConfig?.notificationId ?: 0
             }
             serviceRunning.set(true)
 
