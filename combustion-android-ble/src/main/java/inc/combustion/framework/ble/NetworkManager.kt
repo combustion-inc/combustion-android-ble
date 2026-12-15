@@ -503,7 +503,7 @@ internal class NetworkManager(
                 productType = PROBE,
                 rssi = probe.rssi,
             )
-            withContext(Dispatchers.Main) { completionHandler(probe.serialNumber) }
+            completionHandler(probe.serialNumber)
         }
     }
 
@@ -534,7 +534,7 @@ internal class NetworkManager(
                 productType = GAUGE,
                 rssi = gauge.rssi,
             )
-            withContext(Dispatchers.Main) { completionHandler(gauge.serialNumber) }
+            completionHandler(gauge.serialNumber)
         }
     }
 
@@ -571,7 +571,7 @@ internal class NetworkManager(
                 productType = ENGINE,
                 rssi = engine.rssi,
             )
-            withContext(Dispatchers.Main) { completionHandler(engine.serialNumber) }
+            completionHandler(engine.serialNumber)
         }
     }
 
@@ -630,7 +630,7 @@ internal class NetworkManager(
         probeId: ProbeID,
         completionHandler: (Boolean) -> Unit,
     ) {
-        scope.launch(Dispatchers.Main) {
+        scope.launch {
             // Serializes concurrent explicit setProbeID calls against each other's conflict check.
             // Does NOT protect against the gap between dispatching the BLE write and the
             // observation flow updating the manager's known-assignment map; any collision that
@@ -712,7 +712,7 @@ internal class NetworkManager(
         gaugeId: GaugeID,
         completionHandler: (Boolean) -> Unit,
     ) {
-        scope.launch(Dispatchers.Main) {
+        scope.launch {
             // See setProbeID's KDoc for the lock's purpose and its one known gap.
             setGaugeIdLock.withLock {
                 Log.v(LOG_TAG, "setGaugeID: assign $gaugeId to $serialNumber")
@@ -763,7 +763,6 @@ internal class NetworkManager(
             it.isConnected
         }
         val completion = AnySuccessCompletion(
-            scope,
             linkCount = connectedRepeaterNodes.size + connectedProbes.size,
             completionHandler,
         )

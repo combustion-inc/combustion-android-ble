@@ -149,9 +149,7 @@ internal open class UartBleDevice(
             entry.job = scope.launch {
                 delay(duration)
                 if (pending.remove(key, entry)) {
-                    withContext(Dispatchers.Main) {
-                        callback?.let { it(false, null) }
-                    }
+                    callback?.let { it(false, null) }
                     clearRequestIdIfEmpty()
                 }
             }
