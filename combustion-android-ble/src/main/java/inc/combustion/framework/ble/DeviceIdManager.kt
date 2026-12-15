@@ -122,25 +122,28 @@ internal class DeviceIdManager<T, D : SpecializedDevice>(
         )
         setId(newDeviceSerial, newDeviceId) { success ->
             if (!success) {
-                // revert change
-                if (knownIdAssignedToDevice[newDeviceId] == newDeviceSerial) {
-                    knownIdAssignedToDevice.remove(newDeviceId)
-                }
+                removeAssignmentIfUnchanged(newDeviceId, newDeviceSerial)
                 Log.v(logTag, "resolveIdConflict: assign $newDeviceId to $newDeviceSerial failed")
             }
         }
         setId(currentDeviceSerial, currentDeviceId) { success ->
             if (!success) {
-                // revert change
-                if (knownIdAssignedToDevice[currentDeviceId] == currentDeviceSerial) {
-                    knownIdAssignedToDevice.remove(currentDeviceId)
-                }
+                removeAssignmentIfUnchanged(currentDeviceId, currentDeviceSerial)
                 Log.v(
                     logTag,
                     "resolveIdConflict: assign $currentDeviceId to $currentDeviceSerial failed",
                 )
             }
         }
+    }
+
+    /**
+     * Reverts the assignment of [id] to [serialNumber] after a failed write, unless the ID has been
+     * assigned to another device since. Atomic, as the map is also updated by [addDevice]'s
+     * observations on other threads.
+     */
+    private fun removeAssignmentIfUnchanged(id: T, serialNumber: String) {
+        knownIdAssignedToDevice.removeIf { it.key == id && it.value == serialNumber }
     }
 
     fun hasIdConflict(serialNumber: String, id: T): Boolean {
