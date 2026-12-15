@@ -86,6 +86,17 @@ class DeviceManager(
 
     private val serviceFlow = MutableStateFlow<CombustionService?>(null)
     private val pendingDfuMode = AtomicBoolean(false)
+    private val fastScanning = MutableStateFlow(false)
+
+    init {
+        // Applied to each NetworkManager, including one created again after a service restart,
+        // but never to one that has finished (the instance is then null).
+        appApiScope.launch {
+            combine(NetworkManager.instanceFlow, fastScanning) { network, enabled ->
+                network?.setFastScanning(enabled)
+            }.collect()
+        }
+    }
 
     /**
      * [probeAllowlist] specifies a set of thermometers that will be used to filter devices
@@ -716,6 +727,16 @@ class DeviceManager(
      */
     fun stopScanningForDevices(): Boolean {
         return NetworkManager.instance.disableDeviceDiscovery()
+    }
+
+    /**
+     * Keeps scanning for devices at full speed while [enabled], so that finding devices and
+     * their signal strength stay responsive. Without it, Android slows down a scan that has run
+     * for a few minutes. Turn it on while the app is on screen and off in the background, where
+     * the slower scan saves power. Off by default.
+     */
+    fun setFastScanning(enabled: Boolean) {
+        fastScanning.value = enabled
     }
 
     /**
