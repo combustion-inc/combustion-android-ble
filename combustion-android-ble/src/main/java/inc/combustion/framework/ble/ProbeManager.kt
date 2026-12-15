@@ -502,9 +502,7 @@ internal class ProbeManager(
                 )
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
@@ -565,9 +563,7 @@ internal class ProbeManager(
                 )
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
@@ -662,9 +658,7 @@ internal class ProbeManager(
                 )
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
@@ -750,9 +744,7 @@ internal class ProbeManager(
                 )
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
@@ -873,9 +865,7 @@ internal class ProbeManager(
                 )
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
@@ -1004,9 +994,7 @@ internal class ProbeManager(
                 )
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 

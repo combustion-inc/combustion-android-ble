@@ -73,6 +73,10 @@ private const val DEFAULT_SAMPLE_PERIOD: UInt = 5000u
 
 /**
  * Singleton instance for managing communications with Combustion Inc. devices.
+ *
+ * Completion handlers are called on the main thread, except those of the Node linking calls
+ * (e.g. [linkDeviceToNode]) and the Wi-Fi Node requests ([sendNodeRequest],
+ * [sendNodeRequestRequiringWiFi]), which are called on a background thread.
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DeviceManager(
@@ -582,6 +586,10 @@ class DeviceManager(
             initialValue = GaugeID.entries,
         )
 
+    /**
+     * Runs [onInitialized] once the NetworkManager is initialized. Calls whose completion handler
+     * must be called on the main thread (see the class KDoc) use [sendCommand] instead.
+     */
     private fun doWhenNetworkManagerInitialized(onInitialized: suspend (NetworkManager) -> Unit) {
         appApiScope.launch {
             NetworkManager.instanceFlow.first { it != null }?.let {
@@ -590,6 +598,18 @@ class DeviceManager(
                 throw IllegalStateException("NetworkManager was not initialized")
             }
         }
+    }
+
+    /**
+     * Runs [command] once the NetworkManager is initialized, giving it [completionHandler] wrapped
+     * so that it's called on the main thread.
+     */
+    private fun sendCommand(
+        completionHandler: (Boolean) -> Unit,
+        command: (NetworkManager, (Boolean) -> Unit) -> Unit,
+    ) {
+        val mainThreadHandler = completionHandler.deliveredOnMainThread(appApiScope)
+        doWhenNetworkManagerInitialized { command(it, mainThreadHandler) }
     }
 
     private fun doWhenServiceInitialized(onInitialized: suspend (CombustionService) -> Unit) {
@@ -1032,7 +1052,10 @@ class DeviceManager(
      */
     fun addSimulatedProbe(serialNumber: String? = null, completionHandler: (String) -> Unit = {}) {
         doWhenNetworkManagerInitialized {
-            it.addSimulatedProbe(serialNumber = serialNumber, completionHandler = completionHandler)
+            it.addSimulatedProbe(
+                serialNumber = serialNumber,
+                completionHandler = completionHandler.deliveredOnMainThread(appApiScope),
+            )
         }
     }
 
@@ -1047,7 +1070,10 @@ class DeviceManager(
      */
     fun addSimulatedGauge(serialNumber: String? = null, completionHandler: (String) -> Unit = {}) {
         doWhenNetworkManagerInitialized {
-            it.addSimulatedGauge(serialNumber = serialNumber, completionHandler = completionHandler)
+            it.addSimulatedGauge(
+                serialNumber = serialNumber,
+                completionHandler = completionHandler.deliveredOnMainThread(appApiScope),
+            )
         }
     }
 
@@ -1069,7 +1095,7 @@ class DeviceManager(
             it.addSimulatedEngine(
                 serialNumber = serialNumber,
                 appMode = appMode,
-                completionHandler = completionHandler,
+                completionHandler = completionHandler.deliveredOnMainThread(appApiScope),
             )
         }
     }
@@ -1088,8 +1114,8 @@ class DeviceManager(
         color: ProbeColor,
         completionHandler: (Boolean) -> Unit
     ) {
-        doWhenNetworkManagerInitialized {
-            it.setProbeColor(serialNumber, color, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setProbeColor(serialNumber, color, onDone)
         }
     }
 
@@ -1103,8 +1129,8 @@ class DeviceManager(
      *
      */
     fun setProbeID(serialNumber: String, id: ProbeID, completionHandler: (Boolean) -> Unit) {
-        doWhenNetworkManagerInitialized {
-            it.setProbeID(serialNumber, id, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setProbeID(serialNumber, id, onDone)
         }
     }
 
@@ -1124,15 +1150,11 @@ class DeviceManager(
         completionHandler: (Boolean) -> Unit
     ) {
         if (removalTemperatureC > MAXIMUM_PREDICTION_SETPOINT_CELSIUS || removalTemperatureC < MINIMUM_PREDICTION_SETPOINT_CELSIUS) {
-            completionHandler(false)
+            completionHandler.deliveredOnMainThread(appApiScope)(false)
             return
         }
-        doWhenNetworkManagerInitialized {
-            it.setRemovalPrediction(
-                serialNumber,
-                removalTemperatureC,
-                completionHandler
-            )
+        sendCommand(completionHandler) { network, onDone ->
+            network.setRemovalPrediction(serialNumber, removalTemperatureC, onDone)
         }
     }
 
@@ -1143,8 +1165,8 @@ class DeviceManager(
      * @param completionHandler completion handler to be called operation is complete
      */
     fun cancelPrediction(serialNumber: String, completionHandler: (Boolean) -> Unit) {
-        doWhenNetworkManagerInitialized {
-            it.cancelPrediction(serialNumber, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.cancelPrediction(serialNumber, onDone)
         }
     }
 
@@ -1158,8 +1180,8 @@ class DeviceManager(
         completionHandler: (Boolean) -> Unit
     ) {
         Log.i(LOG_TAG, "Setting food safe configuration: $foodSafeData")
-        doWhenNetworkManagerInitialized {
-            it.configureFoodSafe(serialNumber, foodSafeData, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.configureFoodSafe(serialNumber, foodSafeData, onDone)
         }
     }
 
@@ -1169,8 +1191,8 @@ class DeviceManager(
      */
     fun resetFoodSafe(serialNumber: String, completionHandler: (Boolean) -> Unit) {
         Log.i(LOG_TAG, "Resetting food safe configuration")
-        doWhenNetworkManagerInitialized {
-            it.resetFoodSafe(serialNumber, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.resetFoodSafe(serialNumber, onDone)
         }
     }
 
@@ -1184,8 +1206,8 @@ class DeviceManager(
         completionHandler: (Boolean) -> Unit
     ) {
         Log.i(LOG_TAG, "Setting probe $serialNumber's powerMode to $powerMode")
-        doWhenNetworkManagerInitialized {
-            it.setPowerMode(serialNumber, powerMode, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setPowerMode(serialNumber, powerMode, onDone)
         }
     }
 
@@ -1195,8 +1217,8 @@ class DeviceManager(
      */
     fun resetProbe(serialNumber: String, completionHandler: (Boolean) -> Unit) {
         Log.i(LOG_TAG, "Resetting probe $serialNumber")
-        doWhenNetworkManagerInitialized {
-            it.resetProbe(serialNumber, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.resetProbe(serialNumber, onDone)
         }
     }
 
@@ -1213,8 +1235,8 @@ class DeviceManager(
             LOG_TAG,
             "Setting probe $serialNumber's highLowAlarmStatuses to $probeHighLowAlarmStatus"
         )
-        doWhenNetworkManagerInitialized {
-            it.setProbeHighLowAlarmStatus(serialNumber, probeHighLowAlarmStatus, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setProbeHighLowAlarmStatus(serialNumber, probeHighLowAlarmStatus, onDone)
         }
     }
 
@@ -1228,8 +1250,8 @@ class DeviceManager(
      *
      */
     fun setGaugeID(serialNumber: String, id: GaugeID, completionHandler: (Boolean) -> Unit) {
-        doWhenNetworkManagerInitialized {
-            it.setGaugeID(serialNumber, id, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setGaugeID(serialNumber, id, onDone)
         }
     }
 
@@ -1243,8 +1265,8 @@ class DeviceManager(
         completionHandler: (Boolean) -> Unit
     ) {
         Log.i(LOG_TAG, "Setting gauge $serialNumber's highLowAlarmStatus to $highLowAlarmStatus")
-        doWhenNetworkManagerInitialized {
-            it.setGaugeHighLowAlarmStatus(serialNumber, highLowAlarmStatus, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setGaugeHighLowAlarmStatus(serialNumber, highLowAlarmStatus, onDone)
         }
     }
 
@@ -1254,7 +1276,7 @@ class DeviceManager(
     fun silenceAllAlarms(completionHandler: ((Boolean) -> Unit)?) {
         Log.i(LOG_TAG, "Silence all alarms")
         doWhenNetworkManagerInitialized {
-            it.silenceAllAlarms(completionHandler)
+            it.silenceAllAlarms(completionHandler?.deliveredOnMainThread(appApiScope))
         }
     }
 
@@ -1275,12 +1297,12 @@ class DeviceManager(
                 "Engine $serialNumber's requested temperature set point $temperature is out of " +
                         "range [$MINIMUM_ENGINE_SETPOINT_CELSIUS, $MAXIMUM_ENGINE_SETPOINT_CELSIUS]C",
             )
-            completionHandler(false)
+            completionHandler.deliveredOnMainThread(appApiScope)(false)
             return
         }
         Log.i(LOG_TAG, "Setting engine $serialNumber's temperature set point to $temperature")
-        doWhenNetworkManagerInitialized {
-            it.setEngineTemperatureSetPoint(serialNumber, temperature, completionHandler)
+        sendCommand(completionHandler) { network, onDone ->
+            network.setEngineTemperatureSetPoint(serialNumber, temperature, onDone)
         }
     }
 
@@ -1298,12 +1320,12 @@ class DeviceManager(
             LOG_TAG,
             "Setting engine $serialNumber's control device to $controlSerialNumber of type $controlDeviceType",
         )
-        doWhenNetworkManagerInitialized {
-            it.setEngineControlDevice(
+        sendCommand(completionHandler) { network, onDone ->
+            network.setEngineControlDevice(
                 serialNumber,
                 controlDeviceType,
                 controlSerialNumber,
-                completionHandler,
+                onDone,
             )
         }
     }

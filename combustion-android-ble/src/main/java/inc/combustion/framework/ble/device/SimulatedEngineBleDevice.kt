@@ -146,9 +146,7 @@ internal class SimulatedEngineBleDevice(
         scope.launch {
             delay(100)
             this@SimulatedEngineBleDevice.temperatureSetPoint = temperature
-            withContext(Dispatchers.Main) {
-                callback?.let { it(true, null) }
-            }
+            callback?.let { it(true, null) }
         }
     }
 
@@ -163,9 +161,7 @@ internal class SimulatedEngineBleDevice(
             this@SimulatedEngineBleDevice.controlSerialNumber =
                 controlSerialNumber.takeIf { it.isNotEmpty() }
             this@SimulatedEngineBleDevice.controlDeviceType = controlDeviceType
-            withContext(Dispatchers.Main) {
-                callback?.let { it(true, null) }
-            }
+            callback?.let { it(true, null) }
         }
     }
 

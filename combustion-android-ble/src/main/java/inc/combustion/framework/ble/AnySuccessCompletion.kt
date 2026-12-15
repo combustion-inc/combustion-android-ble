@@ -28,21 +28,16 @@
 
 package inc.combustion.framework.ble
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Tells an app's completion handler, on the main thread, whether any of several links succeeded:
- * true as soon as one succeeds, false once all of them have failed or timed out. For a command
- * sent over several links at once, whose responses can arrive at the same time on the links' own
- * UART coroutines. Each link must call [complete] exactly once. With no links, call it once with
- * true.
+ * Tells a completion handler whether any of several links succeeded: true as soon as one succeeds,
+ * false once all of them have failed or timed out. For a command sent over several links at once,
+ * whose responses can arrive at the same time on the links' own UART coroutines. Each link must
+ * call [complete] exactly once. With no links, call it once with true.
  */
 internal class AnySuccessCompletion(
-    private val scope: CoroutineScope,
     linkCount: Int,
     private val completionHandler: ((Boolean) -> Unit)?,
 ) {
@@ -59,8 +54,6 @@ internal class AnySuccessCompletion(
 
     private fun report(success: Boolean) {
         if (!completed.compareAndSet(false, true)) return
-        completionHandler?.let { handler ->
-            scope.launch(Dispatchers.Main.immediate) { handler(success) }
-        }
+        completionHandler?.invoke(success)
     }
 }
