@@ -40,13 +40,11 @@ import inc.combustion.framework.ble.uart.meatnet.NodeMessageType
 import inc.combustion.framework.ble.uart.meatnet.NodeReadGaugeLogsResponse
 import inc.combustion.framework.service.*
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -220,9 +218,7 @@ internal class GaugeManager(
                 ),
             )
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
@@ -300,9 +296,7 @@ internal class GaugeManager(
                 ),
             )
 
-            withContext(Dispatchers.Main.immediate) {
-                completionHandler(result == CommandResult.SUCCESS)
-            }
+            completionHandler(result == CommandResult.SUCCESS)
         }
     }
 
