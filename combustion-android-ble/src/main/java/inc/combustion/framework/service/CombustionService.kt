@@ -93,7 +93,8 @@ class CombustionService : Service() {
                 this.onServiceStartedCallback = onServiceStartedCallback
                 notificationId = DeviceManager.serviceConfig?.notificationId
                     ?: ThreadLocalRandom.current().asKotlinRandom().nextInt()
-                Intent(context, CombustionService::class.java).also { intent ->
+                val intent = Intent(context, CombustionService::class.java)
+                try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         if (serviceNotification != null || DeviceManager.serviceConfig != null) {
                             context.startForegroundService(intent)
@@ -103,6 +104,10 @@ class CombustionService : Service() {
                     } else {
                         context.startService(intent)
                     }
+                } catch (e: RuntimeException) {
+                    // Android refused to start it, so a later call may try again.
+                    serviceStartRequested.set(false)
+                    throw e
                 }
             }
 

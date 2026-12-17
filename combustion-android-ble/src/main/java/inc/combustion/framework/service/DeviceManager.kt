@@ -246,7 +246,12 @@ class DeviceManager(
                 )
                 return
             }
-            startCombustionService(notification = null)
+            try {
+                startCombustionService(notification = null)
+            } catch (e: RuntimeException) {
+                // Called from a background service, where a crash would take down the app.
+                Log.w(LOG_TAG, "Device presence: Android refused to start the service", e)
+            }
         }
 
         /** The settings passed to [initialize], or null if it hasn't been called. */
@@ -286,6 +291,9 @@ class DeviceManager(
          *  service is run in the foreground with the config's notification.
          * @return notification ID. If the service is already running, the [ServiceConfig]'s
          *  notification ID, or 0 without a config.
+         * @throws RuntimeException if Android refuses to start it, e.g.
+         *  `ForegroundServiceStartNotAllowedException` when started from the background on
+         *  Android 12+. The service then isn't running, and a later call may try again.
          */
         fun startCombustionService(
             notification: Notification?,
@@ -302,14 +310,19 @@ class DeviceManager(
                 Log.d(LOG_TAG, "Start Service")
             }
 
-            return CombustionService.start(
-                appContext,
-                notification,
-                dfuNotificationTarget,
-                INSTANCE.settings,
-                latestFirmware,
-                onServiceStarted,
-            )
+            return try {
+                CombustionService.start(
+                    appContext,
+                    notification,
+                    dfuNotificationTarget,
+                    INSTANCE.settings,
+                    latestFirmware,
+                    onServiceStarted,
+                )
+            } catch (e: RuntimeException) {
+                _serviceRunning.value = false
+                throw e
+            }
         }
 
         /**
