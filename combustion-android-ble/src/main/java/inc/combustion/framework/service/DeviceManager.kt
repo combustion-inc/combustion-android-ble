@@ -34,8 +34,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.annotation.RequiresApi
 import inc.combustion.framework.Combustion
 import inc.combustion.framework.LOG_TAG
 import inc.combustion.framework.analytics.AnalyticsEvent
@@ -87,6 +89,9 @@ class DeviceManager(
     private val serviceFlow = MutableStateFlow<CombustionService?>(null)
     private val pendingDfuMode = AtomicBoolean(false)
     private val fastScanning = MutableStateFlow(false)
+
+    // Main thread only, like the calls that use it.
+    private var devicePresenceWatcherInstance: DevicePresenceWatcher? = null
 
     init {
         // Applied to each NetworkManager, including one created again after a service restart,
@@ -217,6 +222,22 @@ class DeviceManager(
                 this.serviceConfig = serviceConfig
                 INSTANCE = DeviceManager(settings)
             }
+        }
+
+        /**
+         * Starts [CombustionService] when a device watched through
+         * [requestServiceStartWhenDeviceNearby] comes nearby, if a [ServiceConfig] was passed to
+         * [initialize].
+         */
+        internal fun onWatchedDeviceNearby() {
+            if (serviceConfig == null) {
+                Log.i(
+                    LOG_TAG,
+                    "Device presence: service not started, no ServiceConfig passed to initialize()",
+                )
+                return
+            }
+            startCombustionService(notification = null)
         }
 
         /** The settings passed to [initialize], or null if it hasn't been called. */
@@ -737,6 +758,57 @@ class DeviceManager(
      */
     fun setFastScanning(enabled: Boolean) {
         fastScanning.value = enabled
+    }
+
+    /**
+     * Requests that Android starts [CombustionService] whenever the probe, gauge or engine
+     * [serialNumber] comes nearby, e.g. a probe taken out of its charger, even if the app isn't
+     * running. Needs a [ServiceConfig] passed to [initialize] for the service to start.
+     *
+     * Needs Android 12 or later, the device seen directly (not only through a Node), and the
+     * device advertising nearby while the user is asked. The user has to approve it: [onResult]
+     * first gets [ServiceStartRequestResult.ApprovalNeeded], whose `intentSender` the app launches
+     * to ask the user, passing the result code to [onServiceStartApprovalResult]. Then [onResult]
+     * gets [ServiceStartRequestResult.Enabled] or [ServiceStartRequestResult.Failed]. One request
+     * at a time: a new one fails the pending one. Call on the main thread; [onResult] is called on
+     * it.
+     */
+    fun requestServiceStartWhenDeviceNearby(
+        serialNumber: String,
+        onResult: (ServiceStartRequestResult) -> Unit,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return onResult(ServiceStartRequestResult.Failed("Needs Android 12 or later"))
+        }
+        val address = directAddress(serialNumber) ?: return onResult(
+            ServiceStartRequestResult.Failed("$serialNumber hasn't been seen directly")
+        )
+        devicePresenceWatcher().watch(address, onResult)
+    }
+
+    /**
+     * Passes the result code of the approval launched for
+     * [ServiceStartRequestResult.ApprovalNeeded]. Call on the main thread.
+     */
+    fun onServiceStartApprovalResult(resultCode: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            devicePresenceWatcher().onApprovalResult(resultCode)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun devicePresenceWatcher(): DevicePresenceWatcher =
+        devicePresenceWatcherInstance
+            ?: DevicePresenceWatcher(appContext).also { devicePresenceWatcherInstance = it }
+
+    // The device's own Bluetooth address, known once the phone has heard it directly rather than
+    // only through a Node.
+    private fun directAddress(serialNumber: String): String? {
+        val network = NetworkManager.instanceFlow.value ?: return null
+        val device: SpecializedDevice? = network.probeState(serialNumber)
+            ?: network.gaugeState(serialNumber)
+            ?: network.engineState(serialNumber)
+        return device?.mac?.takeIf { it.isNotEmpty() }?.uppercase()
     }
 
     /**
