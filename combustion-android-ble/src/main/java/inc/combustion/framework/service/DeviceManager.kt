@@ -137,7 +137,16 @@ class DeviceManager(
 
         // Prevent duplicate service start/stop
         // startCombustionService() - stopCombustionService()
-        private val serviceRunning = AtomicBoolean(false)
+        private val _serviceRunning = MutableStateFlow(false)
+
+        /**
+         * Whether [CombustionService] is running: started by [startCombustionService], by the
+         * framework when a device watched through [requestServiceStartWhenDeviceNearby] comes
+         * nearby, or by Android after killing the app's process (see
+         * [ServiceConfig.restartIfKilled]). The app can bind it with [bindCombustionService] while
+         * true.
+         */
+        val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
         // Prevent duplicate service binding/unbinding
         // bindCombustionService() - unbindCombustionService()
@@ -249,7 +258,7 @@ class DeviceManager(
          * so [bindCombustionService] and [stopCombustionService] work on it as on a started one.
          */
         internal fun onServiceRestarted() {
-            serviceRunning.set(true)
+            _serviceRunning.value = true
         }
 
         /**
@@ -257,7 +266,7 @@ class DeviceManager(
          * become a foreground service, so the app's next [startCombustionService] starts it.
          */
         internal fun onRestartedServiceStopped() {
-            serviceRunning.set(false)
+            _serviceRunning.value = false
         }
 
         /**
@@ -284,11 +293,10 @@ class DeviceManager(
             latestFirmware: Map<DfuProductType, Uri> = emptyMap(),
             onServiceStarted: (() -> Unit)? = null,
         ): Int {
-            if (serviceRunning.get()) {
+            if (!_serviceRunning.compareAndSet(expect = false, update = true)) {
                 Log.w(LOG_TAG, "Start Service: service already started")
                 return serviceConfig?.notificationId ?: 0
             }
-            serviceRunning.set(true)
 
             if (DebugSettings.DEBUG_LOG_SERVICE_LIFECYCLE) {
                 Log.d(LOG_TAG, "Start Service")
@@ -309,7 +317,7 @@ class DeviceManager(
          * Must be called after starting service with [startCombustionService].
          */
         fun bindCombustionService() {
-            if (!serviceRunning.get()) {
+            if (!_serviceRunning.value) {
                 Log.e(
                     LOG_TAG,
                     "Binding Service: service not running; call startCombustionService() first"
@@ -358,7 +366,7 @@ class DeviceManager(
          * @return true if the service was stopped, false otherwise.
          */
         fun stopCombustionService(): Boolean {
-            if (!serviceRunning.get()) {
+            if (!_serviceRunning.value) {
                 Log.w(LOG_TAG, "stopCombustionService: already stopped")
                 return false
             }
@@ -366,7 +374,7 @@ class DeviceManager(
                 Log.e(LOG_TAG, "stopCombustionService: must unbind first")
                 return false
             }
-            serviceRunning.set(false)
+            _serviceRunning.value = false
 
             if (DebugSettings.DEBUG_LOG_SERVICE_LIFECYCLE) {
                 Log.d(LOG_TAG, "Stopping Service")
