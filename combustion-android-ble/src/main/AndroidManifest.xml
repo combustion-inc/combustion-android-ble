@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
                      android:usesPermissionFlags="neverForLocation"
@@ -31,15 +31,18 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name="inc.combustion.framework.service.DevicePresenceService"
-            android:exported="true"
-            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
-            tools:targetApi="s">
+        <receiver
+            android:name="inc.combustion.framework.service.ServiceStartWhenDevicesNearbyReceiver"
+            android:exported="false" />
+        <receiver
+            android:name="inc.combustion.framework.service.ServiceStartWhenDevicesNearbyRegisterAgainReceiver"
+            android:enabled="false"
+            android:exported="false">
             <intent-filter>
-                <action android:name="android.companion.CompanionDeviceService" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
-        </service>
+        </receiver>
         <service
             android:name=".ble.dfu.DfuService"
             android:enabled="true"

@@ -33,6 +33,7 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -90,8 +91,8 @@ class DeviceManager(
     private val pendingDfuMode = AtomicBoolean(false)
     private val fastScanning = MutableStateFlow(false)
 
-    // Main thread only, like the calls that use it.
-    private var devicePresenceWatcherInstance: DevicePresenceWatcher? = null
+    @delegate:RequiresApi(Build.VERSION_CODES.S)
+    private val companionApproval by lazy { CompanionApproval(appContext) }
 
     init {
         // Applied to each NetworkManager, including one created again after a service restart,
@@ -141,8 +142,8 @@ class DeviceManager(
 
         /**
          * Whether [CombustionService] is running: started by [startCombustionService], by the
-         * framework when a device watched through [requestServiceStartWhenDeviceNearby] comes
-         * nearby, or by Android after killing the app's process (see
+         * framework when a device set with [setDevicesThatStartServiceWhenNearby] comes nearby,
+         * or by Android after killing the app's process (see
          * [ServiceConfig.restartIfKilled]). The app can bind it with [bindCombustionService] while
          * true.
          */
@@ -234,23 +235,23 @@ class DeviceManager(
         }
 
         /**
-         * Starts [CombustionService] when a device watched through
-         * [requestServiceStartWhenDeviceNearby] comes nearby, if a [ServiceConfig] was passed to
-         * [initialize].
+         * Starts [CombustionService] when a device set with [setDevicesThatStartServiceWhenNearby]
+         * comes nearby, if a [ServiceConfig] was passed to [initialize].
          */
-        internal fun onWatchedDeviceNearby() {
+        internal fun startServiceForNearbyDevice() {
             if (serviceConfig == null) {
                 Log.i(
                     LOG_TAG,
-                    "Device presence: service not started, no ServiceConfig passed to initialize()",
+                    "Nearby device: service not started, no ServiceConfig passed to initialize()",
                 )
                 return
             }
             try {
                 startCombustionService(notification = null)
             } catch (e: RuntimeException) {
-                // Called from a background service, where a crash would take down the app.
-                Log.w(LOG_TAG, "Device presence: Android refused to start the service", e)
+                // Called from a broadcast receiver in the background, where a crash would take down
+                // the app.
+                Log.w(LOG_TAG, "Nearby device: Android refused to start the service", e)
             }
         }
 
@@ -782,45 +783,99 @@ class DeviceManager(
     }
 
     /**
-     * Requests that Android starts [CombustionService] whenever the probe, gauge or engine
-     * [serialNumber] comes nearby, e.g. a probe taken out of its charger, even if the app isn't
-     * running. Needs a [ServiceConfig] passed to [initialize] for the service to start.
+     * Asks the user to approve that the framework starts [CombustionService] when devices come
+     * nearby (see [setDevicesThatStartServiceWhenNearby]), even if the app isn't running. One
+     * approval covers all devices; Android's dialog names the probe, gauge or engine
+     * [serialNumber], which has to be advertising nearby while the user is asked, and seen
+     * directly (not only through a Node).
      *
-     * Needs Android 12 or later, the device seen directly (not only through a Node), and the
-     * device advertising nearby while the user is asked. The user has to approve it: [onResult]
-     * first gets [ServiceStartRequestResult.ApprovalNeeded], whose `intentSender` the app launches
-     * to ask the user, passing the result code to [onServiceStartApprovalResult]. Then [onResult]
-     * gets [ServiceStartRequestResult.Enabled] or [ServiceStartRequestResult.Failed]. One request
-     * at a time: a new one fails the pending one. Call on the main thread; [onResult] is called on
-     * it.
+     * Needs Android 12 or later. [onResult] first gets
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.ApprovalNeeded], whose `intentSender` the
+     * app launches to ask the user, passing the result code to
+     * [onApprovalForServiceStartWhenDevicesNearbyResult]. Then [onResult] gets
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.Approved] or
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.Failed]. One request at a time: a new one
+     * fails the pending one, so launch only the newest request's dialog. Call on the main thread;
+     * [onResult] is called on it.
      */
-    fun requestServiceStartWhenDeviceNearby(
+    fun requestApprovalForServiceStartWhenDevicesNearby(
         serialNumber: String,
-        onResult: (ServiceStartRequestResult) -> Unit,
+        onResult: (ApprovalForServiceStartWhenDevicesNearbyResult) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            return onResult(ServiceStartRequestResult.Failed("Needs Android 12 or later"))
+            return onResult(
+                ApprovalForServiceStartWhenDevicesNearbyResult.Failed("Needs Android 12 or later")
+            )
+        }
+        // Without it, Android never answers the request.
+        val packageManager = appContext.packageManager
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)) {
+            return onResult(
+                ApprovalForServiceStartWhenDevicesNearbyResult.Failed("No companion device support")
+            )
         }
         val address = directAddress(serialNumber) ?: return onResult(
-            ServiceStartRequestResult.Failed("$serialNumber hasn't been seen directly")
+            ApprovalForServiceStartWhenDevicesNearbyResult.Failed(
+                "$serialNumber hasn't been seen directly"
+            )
         )
-        devicePresenceWatcher().watch(address, onResult)
+        companionApproval.request(address, onResult)
     }
 
     /**
      * Passes the result code of the approval launched for
-     * [ServiceStartRequestResult.ApprovalNeeded]. Call on the main thread.
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.ApprovalNeeded]. Call on the main thread.
      */
-    fun onServiceStartApprovalResult(resultCode: Int) {
+    fun onApprovalForServiceStartWhenDevicesNearbyResult(resultCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            devicePresenceWatcher().onApprovalResult(resultCode)
+            companionApproval.onApprovalResult(resultCode)
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.S)
-    private fun devicePresenceWatcher(): DevicePresenceWatcher =
-        devicePresenceWatcherInstance
-            ?: DevicePresenceWatcher(appContext).also { devicePresenceWatcherInstance = it }
+    /**
+     * Whether the user's approval from [requestApprovalForServiceStartWhenDevicesNearby] exists.
+     * Android removes it when the app's data is cleared, and the user can remove it in Android's
+     * settings. Always false before Android 12.
+     */
+    fun hasApprovalForServiceStartWhenDevicesNearby(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && companionApproval.exists()
+
+    /**
+     * Withdraws the approval from [requestApprovalForServiceStartWhenDevicesNearby], leaving the
+     * app's other companion devices alone. Without it, devices coming nearby no longer start the
+     * service, unless the app holds such a companion device of its own; to stop scanning for them
+     * too, pass no devices to [setDevicesThatStartServiceWhenNearby]. Does nothing before Android
+     * 12, which needs no approval; there, only passing no devices stops the wake-ups.
+     */
+    fun removeApprovalForServiceStartWhenDevicesNearby() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            companionApproval.removeAll()
+        }
+    }
+
+    /**
+     * Sets the probes, gauges and engines ([devices], serial number to type) that start
+     * [CombustionService] when they come nearby, even if the app isn't running, replacing the
+     * previous set; none stops it. Android scans for them in the background, also after a reboot or
+     * an app update. Bluetooth being off at a reboot, or turned off later, can drop the scan until
+     * the next call; phones whose Bluetooth chip can't filter scans get no scan. Starting the
+     * service also needs a [ServiceConfig] passed to [initialize] and, on Android 12 and later, the
+     * approval from [requestApprovalForServiceStartWhenDevicesNearby]. On Android 8 to 11, matches
+     * arrive in the background only with location permission (and background location permission on
+     * Android 10 and 11). Other device types are ignored. Needs Android 8 or later.
+     */
+    fun setDevicesThatStartServiceWhenNearby(devices: Map<String, CombustionProductType>) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ServiceStartWhenDevicesNearbyScan.setDevices(appContext, devices)
+        }
+    }
+
+    /**
+     * Whether [requestApprovalForServiceStartWhenDevicesNearby] can ask for the probe, gauge or
+     * engine [serialNumber]: the phone has heard it directly, not only through a Node.
+     */
+    fun canRequestApprovalForServiceStartWhenDevicesNearby(serialNumber: String): Boolean =
+        directAddress(serialNumber) != null
 
     // The device's own Bluetooth address, known once the phone has heard it directly rather than
     // only through a Node.

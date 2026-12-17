@@ -1,6 +1,6 @@
 /*
  * Project: Combustion Inc. Android Framework
- * File: ServiceStartRequestResult.kt
+ * File: ApprovalForServiceStartWhenDevicesNearbyResult.kt
  * Author:
  *
  * MIT License
@@ -29,17 +29,20 @@ package inc.combustion.framework.service
 
 import android.content.IntentSender
 
-/** Progress and outcome of [DeviceManager.requestServiceStartWhenDeviceNearby]. */
-sealed interface ServiceStartRequestResult {
+/** Progress and outcome of [DeviceManager.requestApprovalForServiceStartWhenDevicesNearby]. */
+sealed interface ApprovalForServiceStartWhenDevicesNearbyResult {
     /**
      * Android needs the user's approval. Launch [intentSender] from an Activity (e.g. with
      * `ActivityResultContracts.StartIntentSenderForResult`) and pass the result code to
-     * [DeviceManager.onServiceStartApprovalResult].
+     * [DeviceManager.onApprovalForServiceStartWhenDevicesNearbyResult].
      */
-    class ApprovalNeeded(val intentSender: IntentSender) : ServiceStartRequestResult
+    class ApprovalNeeded(
+        val intentSender: IntentSender,
+    ) : ApprovalForServiceStartWhenDevicesNearbyResult
 
-    /** Android now starts the service whenever the device is nearby. */
-    data object Enabled : ServiceStartRequestResult
+    /** The user approved; see [DeviceManager.setDevicesThatStartServiceWhenNearby]. */
+    data object Approved : ApprovalForServiceStartWhenDevicesNearbyResult
 
-    class Failed(val reason: String) : ServiceStartRequestResult
+    /** No approval: the user declined, or Android couldn't ask; [reason] says which, for logs. */
+    class Failed(val reason: String) : ApprovalForServiceStartWhenDevicesNearbyResult
 }
