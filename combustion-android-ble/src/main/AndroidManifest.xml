@@ -32,10 +32,10 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
         <receiver
-            android:name="inc.combustion.framework.service.ServiceStartWhenDevicesNearbyReceiver"
+            android:name="inc.combustion.framework.service.NearbyScanResultReceiver"
             android:exported="false" />
         <receiver
-            android:name="inc.combustion.framework.service.ServiceStartWhenDevicesNearbyRegisterAgainReceiver"
+            android:name="inc.combustion.framework.service.BootAndUpdateReceiver"
             android:enabled="false"
             android:exported="false">
             <intent-filter>

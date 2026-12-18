@@ -65,6 +65,10 @@ class CombustionService : Service() {
     internal var dfuManager: DfuManager? = null
 
     internal companion object {
+        // Marks a start by the framework from the background (see enterForeground).
+        private const val EXTRA_STARTED_IN_BACKGROUND =
+            "inc.combustion.framework.STARTED_IN_BACKGROUND"
+
         private var dfuNotificationTarget: Class<out Activity?>? = null
         private val serviceStartRequested = AtomicBoolean(false)
 
@@ -82,6 +86,7 @@ class CombustionService : Service() {
             serviceSettings: DeviceManager.Settings = DeviceManager.Settings(),
             latestFirmware: Map<DfuProductType, Uri>,
             onServiceStartedCallback: (() -> Unit)?,
+            startedInBackground: Boolean = false,
         ): Int {
             if (serviceStartRequested.compareAndSet(false, true)) {
                 settings = serviceSettings
@@ -94,6 +99,7 @@ class CombustionService : Service() {
                 notificationId = DeviceManager.serviceConfig?.notificationId
                     ?: ThreadLocalRandom.current().asKotlinRandom().nextInt()
                 val intent = Intent(context, CombustionService::class.java)
+                intent.putExtra(EXTRA_STARTED_IN_BACKGROUND, startedInBackground)
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         if (serviceNotification != null || DeviceManager.serviceConfig != null) {
@@ -130,11 +136,12 @@ class CombustionService : Service() {
 
     /**
      * Makes this a foreground service with the app's notification, or the [ServiceConfig]'s when
-     * the app didn't pass one (e.g. after a restart in a new process). On a restart, a refusal by
-     * Android is reported as [ForegroundResult.REFUSED]; on a start by the app it is thrown as
-     * before, so the app sees it.
+     * the app didn't pass one (e.g. after a restart in a new process). When no app is waiting on
+     * the start ([startedWithoutApp]: a restart by Android, or a start by the framework from the
+     * background), a refusal by Android is reported as [ForegroundResult.REFUSED] rather than
+     * crashing the app; on a start by the app it is thrown as before, so the app sees it.
      */
-    private fun enterForeground(isRestart: Boolean): ForegroundResult {
+    private fun enterForeground(startedWithoutApp: Boolean): ForegroundResult {
         val notification = serviceNotification
             ?: DeviceManager.serviceConfig?.let { config ->
                 notificationId = config.notificationId
@@ -151,8 +158,9 @@ class CombustionService : Service() {
             // A missing Bluetooth permission throws a SecurityException (Android 14+), and the
             // background start limit a ForegroundServiceStartNotAllowedException, which is an
             // IllegalStateException (Android 12+).
-            if (!isRestart || (e !is SecurityException && e !is IllegalStateException)) throw e
-            Log.w(LOG_TAG, "Restarted service can't become a foreground service, stopping", e)
+            val isRefusal = e is SecurityException || e is IllegalStateException
+            if (!startedWithoutApp || !isRefusal) throw e
+            Log.w(LOG_TAG, "Service can't become a foreground service, stopping", e)
             return ForegroundResult.REFUSED
         }
         return ForegroundResult.STARTED
@@ -226,6 +234,8 @@ class CombustionService : Service() {
         super.onStartCommand(intent, flags, startId)
         // Android only passes a null intent when it restarts the service after killing its process.
         val isRestart = intent == null
+        val startedWithoutApp =
+            isRestart || intent?.getBooleanExtra(EXTRA_STARTED_IN_BACKGROUND, false) == true
         if (isRestart) {
             Log.i(LOG_TAG, "Combustion Android Service restarted after its process was killed")
             serviceStartRequested.set(true)
@@ -233,12 +243,12 @@ class CombustionService : Service() {
         }
         val outcome = startCommandOutcome(
             isRestart = isRestart,
-            foreground = enterForeground(isRestart),
+            foreground = enterForeground(startedWithoutApp),
             restartIfKilled = DeviceManager.serviceConfig?.restartIfKilled == true,
         )
         if (outcome.stopService) {
-            if (isRestart) {
-                DeviceManager.onRestartedServiceStopped()
+            if (startedWithoutApp) {
+                DeviceManager.onServiceStoppedItself(this)
             }
             stopSelf()
         }

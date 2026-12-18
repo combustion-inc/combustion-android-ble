@@ -1,6 +1,6 @@
 /*
  * Project: Combustion Inc. Android Framework
- * File: ServiceStartWhenDevicesNearbyReceiver.kt
+ * File: NearbyScanResultReceiver.kt
  * Author:
  *
  * MIT License
@@ -40,7 +40,7 @@ import androidx.annotation.RequiresApi
 import inc.combustion.framework.LOG_TAG
 
 /** Starts [CombustionService] when [ServiceStartWhenDevicesNearbyScan] finds one of its devices. */
-internal class ServiceStartWhenDevicesNearbyReceiver : BroadcastReceiver() {
+internal class NearbyScanResultReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -60,7 +60,7 @@ internal class ServiceStartWhenDevicesNearbyReceiver : BroadcastReceiver() {
                 ServiceStartWhenDevicesNearbyScan.addressesComeNearby(context, addresses)
             if (comeNearby.isEmpty()) return
         }
-        DeviceManager.startServiceForNearbyDevice()
+        DeviceManager.startServiceFromBackground("Nearby device")
     }
 
     @RequiresApi(Build.VERSION_CODES.O)

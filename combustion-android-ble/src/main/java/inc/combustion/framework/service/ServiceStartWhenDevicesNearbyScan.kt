@@ -31,10 +31,8 @@ import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -55,7 +53,7 @@ private const val GONE_AFTER_MS = 2 * BATCHED_REPORT_DELAY_MS
 
 /**
  * A Bluetooth scan that Android runs for the framework, also while the app isn't running, and
- * that wakes the app (see [ServiceStartWhenDevicesNearbyReceiver]) when one of the devices set
+ * that wakes the app (see [NearbyScanResultReceiver]) when one of the devices set
  * with [setDevices] comes nearby. The devices are kept, so the scan can be registered again after
  * a reboot or an app update.
  */
@@ -72,17 +70,16 @@ internal object ServiceStartWhenDevicesNearbyScan {
             )
         }
         register(context, devices)
-        // Only an app that uses this needs waking at a reboot or an update.
-        context.packageManager.setComponentEnabledSetting(
-            ComponentName(context, ServiceStartWhenDevicesNearbyRegisterAgainReceiver::class.java),
-            if (devices.none { (serial, type) -> manufacturerDataStart(serial, type) != null }) {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            },
-            PackageManager.DONT_KILL_APP,
-        )
+        BootAndUpdateReceiver.updateEnabled(context)
     }
+
+    /**
+     * Whether the kept devices include one the scan looks for. Not synchronized, as
+     * [BootAndUpdateReceiver.updateEnabled] calls it under its own lock, which [setDevices] takes
+     * while holding this object's lock.
+     */
+    fun hasScannableDevices(context: Context): Boolean =
+        keptDevices(context).any { (serial, type) -> manufacturerDataStart(serial, type) != null }
 
     /** Registers the scan again for the kept devices, e.g. after a reboot. */
     @Synchronized
@@ -206,8 +203,8 @@ internal object ServiceStartWhenDevicesNearbyScan {
     private fun matchIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
         context,
         PENDING_INTENT_REQUEST_CODE,
-        Intent(context, ServiceStartWhenDevicesNearbyReceiver::class.java)
-            .setAction(ServiceStartWhenDevicesNearbyReceiver.ACTION_NEARBY_SCAN_RESULT),
+        Intent(context, NearbyScanResultReceiver::class.java)
+            .setAction(NearbyScanResultReceiver.ACTION_NEARBY_SCAN_RESULT),
         // Mutable so Android can add the scan results.
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
     )

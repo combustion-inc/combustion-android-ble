@@ -235,23 +235,22 @@ class DeviceManager(
         }
 
         /**
-         * Starts [CombustionService] when a device set with [setDevicesThatStartServiceWhenNearby]
-         * comes nearby, if a [ServiceConfig] was passed to [initialize].
+         * Starts [CombustionService] from a broadcast receiver in the background, if a
+         * [ServiceConfig] was passed to [initialize]; [reason] is for the log.
          */
-        internal fun startServiceForNearbyDevice() {
+        internal fun startServiceFromBackground(reason: String) {
             if (serviceConfig == null) {
                 Log.i(
                     LOG_TAG,
-                    "Nearby device: service not started, no ServiceConfig passed to initialize()",
+                    "$reason: service not started, no ServiceConfig passed to initialize()",
                 )
                 return
             }
             try {
-                startCombustionService(notification = null)
+                startService(notification = null, startedInBackground = true)
             } catch (e: RuntimeException) {
-                // Called from a broadcast receiver in the background, where a crash would take down
-                // the app.
-                Log.w(LOG_TAG, "Nearby device: Android refused to start the service", e)
+                // A crash here, in the background, would take down the app.
+                Log.w(LOG_TAG, "$reason: Android refused to start the service", e)
             }
         }
 
@@ -268,11 +267,16 @@ class DeviceManager(
         }
 
         /**
-         * Called by [CombustionService] when a restarted service stops itself because it can't
-         * become a foreground service, so the app's next [startCombustionService] starts it.
+         * Called by [CombustionService] when a service no app waited on (restarted by Android, or
+         * started by [startServiceFromBackground]) stops itself because it can't become a
+         * foreground service, so the app's next [startCombustionService] starts it. Forgets that
+         * it was running, so it isn't retried at the next reboot or update; the app may not see
+         * [serviceRunning] change, as a refused restart sets it back within the same call.
          */
-        internal fun onRestartedServiceStopped() {
+        internal fun onServiceStoppedItself(context: Context) {
             _serviceRunning.value = false
+            // The service's context, as this may run before the app called initialize().
+            ServiceRestartRecord.clear(context)
         }
 
         /**
@@ -301,6 +305,20 @@ class DeviceManager(
             dfuNotificationTarget: Class<out Activity?>? = null,
             latestFirmware: Map<DfuProductType, Uri> = emptyMap(),
             onServiceStarted: (() -> Unit)? = null,
+        ): Int = startService(
+            notification,
+            dfuNotificationTarget,
+            latestFirmware,
+            onServiceStarted,
+            startedInBackground = false,
+        )
+
+        private fun startService(
+            notification: Notification?,
+            dfuNotificationTarget: Class<out Activity?>? = null,
+            latestFirmware: Map<DfuProductType, Uri> = emptyMap(),
+            onServiceStarted: (() -> Unit)? = null,
+            startedInBackground: Boolean,
         ): Int {
             if (!_serviceRunning.compareAndSet(expect = false, update = true)) {
                 Log.w(LOG_TAG, "Start Service: service already started")
@@ -311,6 +329,10 @@ class DeviceManager(
                 Log.d(LOG_TAG, "Start Service")
             }
 
+            // Recorded before the start, so a stop racing it always clears the record.
+            if (serviceConfig?.restartIfKilled == true) {
+                ServiceRestartRecord.onServiceStarted(appContext)
+            }
             return try {
                 CombustionService.start(
                     appContext,
@@ -319,9 +341,11 @@ class DeviceManager(
                     INSTANCE.settings,
                     latestFirmware,
                     onServiceStarted,
+                    startedInBackground,
                 )
             } catch (e: RuntimeException) {
                 _serviceRunning.value = false
+                ServiceRestartRecord.clear(appContext)
                 throw e
             }
         }
@@ -381,6 +405,11 @@ class DeviceManager(
          */
         fun stopCombustionService(): Boolean {
             if (!_serviceRunning.value) {
+                // Android may have stopped it, e.g. by killing the process; the app still wants it
+                // to stay stopped.
+                if (initialized.get()) {
+                    ServiceRestartRecord.clear(appContext)
+                }
                 Log.w(LOG_TAG, "stopCombustionService: already stopped")
                 return false
             }
@@ -389,6 +418,8 @@ class DeviceManager(
                 return false
             }
             _serviceRunning.value = false
+            // Stopped on purpose, so a reboot or an update doesn't bring it back.
+            ServiceRestartRecord.clear(appContext)
 
             if (DebugSettings.DEBUG_LOG_SERVICE_LIFECYCLE) {
                 Log.d(LOG_TAG, "Stopping Service")

@@ -38,8 +38,10 @@ import android.content.Context
  *
  * A restarted service can only become a foreground service again if the app first started it
  * while it was allowed to start foreground services (e.g. with a screen open): Android keeps that
- * permission for the restarts. If becoming a foreground service fails on a restart (for example
- * because Bluetooth permission was revoked), the service logs why and stops itself.
+ * permission for the restarts. If becoming a foreground service fails when no app is waiting on
+ * the start (a restart by Android, or a start by the framework after a reboot, an app update or a
+ * device coming nearby), for example because Bluetooth permission was revoked, the service logs
+ * why and stops itself, and [DeviceManager.serviceRunning] turns false.
  *
  * After a restart, the `onServiceStarted` callback passed to
  * [DeviceManager.startCombustionService] isn't called again. Set anything the app needs, such as
@@ -50,8 +52,13 @@ import android.content.Context
  *  starts, including restarts, on the main thread.
  * @param dfuNotificationTarget Activity opened from the firmware update notification. Used when
  *  [DeviceManager.startCombustionService] isn't given one.
- * @param restartIfKilled If true, Android restarts the service after killing the app's process
- *  (`START_STICKY`). If false, the service stays stopped until the app starts it (`START_NOT_STICKY`).
+ * @param restartIfKilled If true, the service comes back after Android stopped it while it was
+ *  running: Android restarts it after killing the app's process (`START_STICKY`), and the
+ *  framework starts it again after a reboot (once the user has unlocked the phone) or an app
+ *  update. It stays stopped after [DeviceManager.stopCombustionService], so stop it when nothing
+ *  is in use, and after it stopped itself (see above). On Android 14 and later it also stays
+ *  stopped after the user stops the app from Android's list of apps with foreground services. If
+ *  false, the service stays stopped until the app starts it (`START_NOT_STICKY`).
  */
 class ServiceConfig(
     val notificationId: Int,
