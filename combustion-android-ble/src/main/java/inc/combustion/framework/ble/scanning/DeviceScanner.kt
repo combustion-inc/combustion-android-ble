@@ -47,6 +47,7 @@ internal class DeviceScanner private constructor() {
         private val NORDIC_DFU_SERVICE_UUID: ParcelUuid = ParcelUuid.fromString(
             NORDIC_DFU_SERVICE_UUID_STRING
         )
+        private const val ADVERTISEMENT_BUFFER_CAPACITY = 15
 
         private val scanLock = Any()
 
@@ -66,12 +67,20 @@ internal class DeviceScanner private constructor() {
                 .build()
         }
 
-        private val mutableAdvertisements =
-            MutableSharedFlow<DeviceAdvertisingData>(5, 10, BufferOverflow.DROP_OLDEST)
+        // No replay: a new collector, e.g. when the service starts again in the same process, must
+        // not get packets from before, which can be minutes old. The buffer lets the scan hand
+        // packets on without waiting for a slow collector.
+        private val mutableAdvertisements = MutableSharedFlow<DeviceAdvertisingData>(
+            extraBufferCapacity = ADVERTISEMENT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val advertisements: SharedFlow<DeviceAdvertisingData> = mutableAdvertisements.asSharedFlow()
 
-        private val _bootloadingAdvertisements =
-            MutableSharedFlow<BootloadingAdvertisingData>(5, 10, BufferOverflow.DROP_OLDEST)
+        // See mutableAdvertisements.
+        private val _bootloadingAdvertisements = MutableSharedFlow<BootloadingAdvertisingData>(
+            extraBufferCapacity = ADVERTISEMENT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val bootloadingAdvertisements: SharedFlow<BootloadingAdvertisingData> =
             _bootloadingAdvertisements.asSharedFlow()
 
