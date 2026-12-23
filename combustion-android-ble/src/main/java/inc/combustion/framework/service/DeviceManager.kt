@@ -33,9 +33,12 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.annotation.RequiresApi
 import inc.combustion.framework.Combustion
 import inc.combustion.framework.LOG_TAG
 import inc.combustion.framework.analytics.AnalyticsEvent
@@ -86,6 +89,20 @@ class DeviceManager(
 
     private val serviceFlow = MutableStateFlow<CombustionService?>(null)
     private val pendingDfuMode = AtomicBoolean(false)
+    private val fastScanning = MutableStateFlow(false)
+
+    @delegate:RequiresApi(Build.VERSION_CODES.S)
+    private val companionApproval by lazy { CompanionApproval(appContext) }
+
+    init {
+        // Applied to each NetworkManager, including one created again after a service restart,
+        // but never to one that has finished (the instance is then null).
+        appApiScope.launch {
+            combine(NetworkManager.instanceFlow, fastScanning) { network, enabled ->
+                network?.setFastScanning(enabled)
+            }.collect()
+        }
+    }
 
     /**
      * [probeAllowlist] specifies a set of thermometers that will be used to filter devices
@@ -121,7 +138,16 @@ class DeviceManager(
 
         // Prevent duplicate service start/stop
         // startCombustionService() - stopCombustionService()
-        private val serviceRunning = AtomicBoolean(false)
+        private val _serviceRunning = MutableStateFlow(false)
+
+        /**
+         * Whether [CombustionService] is running: started by [startCombustionService], by the
+         * framework when a device set with [setDevicesThatStartServiceWhenNearby] comes nearby,
+         * or by Android after killing the app's process (see
+         * [ServiceConfig.restartIfKilled]). The app can bind it with [bindCombustionService] while
+         * true.
+         */
+        val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
         // Prevent duplicate service binding/unbinding
         // bindCombustionService() - unbindCombustionService()
@@ -130,6 +156,11 @@ class DeviceManager(
         // True if service has been connected
         // onServiceConnected() - onServiceDisconnected()/unbindCombustionService()
         private val connected = AtomicBoolean(false)
+
+        /** The [ServiceConfig] passed to [initialize], or null if none was. */
+        @Volatile
+        internal var serviceConfig: ServiceConfig? = null
+            private set
 
         private val appApiScope =
             CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -169,11 +200,91 @@ class DeviceManager(
             settings: Settings = Settings(),
             onBound: (deviceManager: DeviceManager) -> Unit = { _ -> }
         ) {
+            initializeOnce(application, settings, serviceConfig = null, onBound)
+        }
+
+        /**
+         * Initializes the singleton, with a [ServiceConfig] that lets the service start, and
+         * restart after Android kills the app's process, without the app's UI. Call it from
+         * `Application.onCreate()`.
+         * @param application Application context.
+         * @param serviceConfig See [ServiceConfig].
+         * @param onBound Optional lambda to be called when the service is connected to an Activity.
+         */
+        fun initialize(
+            application: Application,
+            settings: Settings,
+            serviceConfig: ServiceConfig,
+            onBound: (deviceManager: DeviceManager) -> Unit = { _ -> }
+        ) {
+            initializeOnce(application, settings, serviceConfig, onBound)
+        }
+
+        private fun initializeOnce(
+            application: Application,
+            settings: Settings,
+            serviceConfig: ServiceConfig?,
+            onBound: (deviceManager: DeviceManager) -> Unit,
+        ) {
             if (!initialized.getAndSet(true)) {
                 appContext = application.applicationContext
                 onServiceBound = onBound
+                this.serviceConfig = serviceConfig
                 INSTANCE = DeviceManager(settings)
             }
+        }
+
+        /**
+         * Starts [CombustionService] from a broadcast receiver in the background, if a
+         * [ServiceConfig] was passed to [initialize]; [reason] is for the log.
+         */
+        internal fun startServiceFromBackground(reason: String) {
+            if (serviceConfig == null) {
+                Log.i(
+                    LOG_TAG,
+                    "$reason: service not started, no ServiceConfig passed to initialize()",
+                )
+                return
+            }
+            try {
+                startService(notification = null, startedInBackground = true)
+            } catch (e: RuntimeException) {
+                // A crash here, in the background, would take down the app.
+                Log.w(LOG_TAG, "$reason: Android refused to start the service", e)
+            }
+        }
+
+        /** The settings passed to [initialize], or null if it hasn't been called. */
+        internal val settingsIfInitialized: Settings?
+            get() = if (initialized.get()) INSTANCE.settings else null
+
+        /**
+         * Called by [CombustionService] when Android restarted it after killing the app's process,
+         * so [bindCombustionService] and [stopCombustionService] work on it as on a started one.
+         */
+        internal fun onServiceRestarted() {
+            _serviceRunning.value = true
+        }
+
+        /**
+         * Called by [CombustionService] when a service no app waited on (restarted by Android, or
+         * started by [startServiceFromBackground]) stops itself because it can't become a
+         * foreground service, so the app's next [startCombustionService] starts it. Forgets that
+         * it was running, so it isn't retried at the next reboot or update; the app may not see
+         * [serviceRunning] change, as a refused restart sets it back within the same call.
+         */
+        internal fun onServiceStoppedItself(context: Context) {
+            _serviceRunning.value = false
+            // The service's context, as this may run before the app called initialize().
+            ServiceRestartRecord.clear(context)
+        }
+
+        /**
+         * Sets the latest firmware for each product, used to recover a device that is stuck in
+         * its bootloader. Can be called at any time, also before the service starts.
+         */
+        fun setLatestFirmware(latestFirmware: Map<DfuProductType, Uri>) {
+            CombustionService.latestFirmware = latestFirmware
         }
 
         /**
@@ -181,33 +292,62 @@ class DeviceManager(
          * Must be called before binding service with [bindCombustionService].
          *
          * @param notification Optional notification for the service.  If provided the service is run
-         *  in the foreground.
-         * @return notification ID
+         *  in the foreground. If null and a [ServiceConfig] was passed to [initialize], the
+         *  service is run in the foreground with the config's notification.
+         * @return notification ID. If the service is already running, the [ServiceConfig]'s
+         *  notification ID, or 0 without a config.
+         * @throws RuntimeException if Android refuses to start it, e.g.
+         *  `ForegroundServiceStartNotAllowedException` when started from the background on
+         *  Android 12+. The service then isn't running, and a later call may try again.
          */
         fun startCombustionService(
             notification: Notification?,
             dfuNotificationTarget: Class<out Activity?>? = null,
             latestFirmware: Map<DfuProductType, Uri> = emptyMap(),
             onServiceStarted: (() -> Unit)? = null,
+        ): Int = startService(
+            notification,
+            dfuNotificationTarget,
+            latestFirmware,
+            onServiceStarted,
+            startedInBackground = false,
+        )
+
+        private fun startService(
+            notification: Notification?,
+            dfuNotificationTarget: Class<out Activity?>? = null,
+            latestFirmware: Map<DfuProductType, Uri> = emptyMap(),
+            onServiceStarted: (() -> Unit)? = null,
+            startedInBackground: Boolean,
         ): Int {
-            if (serviceRunning.get()) {
+            if (!_serviceRunning.compareAndSet(expect = false, update = true)) {
                 Log.w(LOG_TAG, "Start Service: service already started")
-                return 0
+                return serviceConfig?.notificationId ?: 0
             }
-            serviceRunning.set(true)
 
             if (DebugSettings.DEBUG_LOG_SERVICE_LIFECYCLE) {
                 Log.d(LOG_TAG, "Start Service")
             }
 
-            return CombustionService.start(
-                appContext,
-                notification,
-                dfuNotificationTarget,
-                INSTANCE.settings,
-                latestFirmware,
-                onServiceStarted,
-            )
+            // Recorded before the start, so a stop racing it always clears the record.
+            if (serviceConfig?.restartIfKilled == true) {
+                ServiceRestartRecord.onServiceStarted(appContext)
+            }
+            return try {
+                CombustionService.start(
+                    appContext,
+                    notification,
+                    dfuNotificationTarget,
+                    INSTANCE.settings,
+                    latestFirmware,
+                    onServiceStarted,
+                    startedInBackground,
+                )
+            } catch (e: RuntimeException) {
+                _serviceRunning.value = false
+                ServiceRestartRecord.clear(appContext)
+                throw e
+            }
         }
 
         /**
@@ -215,7 +355,7 @@ class DeviceManager(
          * Must be called after starting service with [startCombustionService].
          */
         fun bindCombustionService() {
-            if (!serviceRunning.get()) {
+            if (!_serviceRunning.value) {
                 Log.e(
                     LOG_TAG,
                     "Binding Service: service not running; call startCombustionService() first"
@@ -264,7 +404,12 @@ class DeviceManager(
          * @return true if the service was stopped, false otherwise.
          */
         fun stopCombustionService(): Boolean {
-            if (!serviceRunning.get()) {
+            if (!_serviceRunning.value) {
+                // Android may have stopped it, e.g. by killing the process; the app still wants it
+                // to stay stopped.
+                if (initialized.get()) {
+                    ServiceRestartRecord.clear(appContext)
+                }
                 Log.w(LOG_TAG, "stopCombustionService: already stopped")
                 return false
             }
@@ -272,7 +417,9 @@ class DeviceManager(
                 Log.e(LOG_TAG, "stopCombustionService: must unbind first")
                 return false
             }
-            serviceRunning.set(false)
+            _serviceRunning.value = false
+            // Stopped on purpose, so a reboot or an update doesn't bring it back.
+            ServiceRestartRecord.clear(appContext)
 
             if (DebugSettings.DEBUG_LOG_SERVICE_LIFECYCLE) {
                 Log.d(LOG_TAG, "Stopping Service")
@@ -654,6 +801,121 @@ class DeviceManager(
      */
     fun stopScanningForDevices(): Boolean {
         return NetworkManager.instance.disableDeviceDiscovery()
+    }
+
+    /**
+     * Keeps scanning for devices at full speed while [enabled], so that finding devices and
+     * their signal strength stay responsive. Without it, Android slows down a scan that has run
+     * for a few minutes. Turn it on while the app is on screen and off in the background, where
+     * the slower scan saves power. Off by default.
+     */
+    fun setFastScanning(enabled: Boolean) {
+        fastScanning.value = enabled
+    }
+
+    /**
+     * Asks the user to approve that the framework starts [CombustionService] when devices come
+     * nearby (see [setDevicesThatStartServiceWhenNearby]), even if the app isn't running. One
+     * approval covers all devices; Android's dialog names the probe, gauge or engine
+     * [serialNumber], which has to be advertising nearby while the user is asked, and seen
+     * directly (not only through a Node).
+     *
+     * Needs Android 12 or later. [onResult] first gets
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.ApprovalNeeded], whose `intentSender` the
+     * app launches to ask the user, passing the result code to
+     * [onApprovalForServiceStartWhenDevicesNearbyResult]. Then [onResult] gets
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.Approved] or
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.Failed]. One request at a time: a new one
+     * fails the pending one, so launch only the newest request's dialog. Call on the main thread;
+     * [onResult] is called on it.
+     */
+    fun requestApprovalForServiceStartWhenDevicesNearby(
+        serialNumber: String,
+        onResult: (ApprovalForServiceStartWhenDevicesNearbyResult) -> Unit,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return onResult(
+                ApprovalForServiceStartWhenDevicesNearbyResult.Failed("Needs Android 12 or later")
+            )
+        }
+        // Without it, Android never answers the request.
+        val packageManager = appContext.packageManager
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)) {
+            return onResult(
+                ApprovalForServiceStartWhenDevicesNearbyResult.Failed("No companion device support")
+            )
+        }
+        val address = directAddress(serialNumber) ?: return onResult(
+            ApprovalForServiceStartWhenDevicesNearbyResult.Failed(
+                "$serialNumber hasn't been seen directly"
+            )
+        )
+        companionApproval.request(address, onResult)
+    }
+
+    /**
+     * Passes the result code of the approval launched for
+     * [ApprovalForServiceStartWhenDevicesNearbyResult.ApprovalNeeded]. Call on the main thread.
+     */
+    fun onApprovalForServiceStartWhenDevicesNearbyResult(resultCode: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            companionApproval.onApprovalResult(resultCode)
+        }
+    }
+
+    /**
+     * Whether the user's approval from [requestApprovalForServiceStartWhenDevicesNearby] exists.
+     * Android removes it when the app's data is cleared, and the user can remove it in Android's
+     * settings. Always false before Android 12.
+     */
+    fun hasApprovalForServiceStartWhenDevicesNearby(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && companionApproval.exists()
+
+    /**
+     * Withdraws the approval from [requestApprovalForServiceStartWhenDevicesNearby], leaving the
+     * app's other companion devices alone. Without it, devices coming nearby no longer start the
+     * service, unless the app holds such a companion device of its own; to stop scanning for them
+     * too, pass no devices to [setDevicesThatStartServiceWhenNearby]. Does nothing before Android
+     * 12, which needs no approval; there, only passing no devices stops the wake-ups.
+     */
+    fun removeApprovalForServiceStartWhenDevicesNearby() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            companionApproval.removeAll()
+        }
+    }
+
+    /**
+     * Sets the probes, gauges and engines ([devices], serial number to type) that start
+     * [CombustionService] when they come nearby, even if the app isn't running, replacing the
+     * previous set; none stops it. Android scans for them in the background, also after a reboot or
+     * an app update. Bluetooth being off at a reboot, or turned off later, can drop the scan until
+     * the next call; phones whose Bluetooth chip can't filter scans get no scan. Starting the
+     * service also needs a [ServiceConfig] passed to [initialize] and, on Android 12 and later, the
+     * approval from [requestApprovalForServiceStartWhenDevicesNearby]. On Android 8 to 11, matches
+     * arrive in the background only with location permission (and background location permission on
+     * Android 10 and 11). Other device types are ignored. Needs Android 8 or later.
+     */
+    fun setDevicesThatStartServiceWhenNearby(devices: Map<String, CombustionProductType>) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ServiceStartWhenDevicesNearbyScan.setDevices(appContext, devices)
+        }
+    }
+
+    /**
+     * Whether [requestApprovalForServiceStartWhenDevicesNearby] can ask for the probe, gauge or
+     * engine [serialNumber]: the phone has heard it directly, not only through a Node.
+     */
+    fun canRequestApprovalForServiceStartWhenDevicesNearby(serialNumber: String): Boolean =
+        directAddress(serialNumber) != null
+
+    // The device's own Bluetooth address, known once the phone has heard it directly rather than
+    // only through a Node.
+    private fun directAddress(serialNumber: String): String? {
+        val network = NetworkManager.instanceFlow.value ?: return null
+        val device: SpecializedDevice? = network.probeState(serialNumber)
+            ?: network.gaugeState(serialNumber)
+            ?: network.engineState(serialNumber)
+        return device?.mac?.takeIf { it.isNotEmpty() }?.uppercase()
     }
 
     /**

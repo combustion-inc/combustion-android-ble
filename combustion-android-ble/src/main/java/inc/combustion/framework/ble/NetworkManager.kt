@@ -329,6 +329,16 @@ internal class NetworkManager(
     internal val dfuModeEnabled: Boolean
         get() = networkStateFlow.value.scanningPurpose == ScanningPurpose.Dfu
 
+    private val fastScanScheduler = FastScanScheduler(
+        scope = scope,
+        restartScan = { DeviceScanner.restart(scope) },
+        isRestartAllowed = { !dfuModeEnabled },
+    )
+
+    internal fun setFastScanning(enabled: Boolean) {
+        fastScanScheduler.setEnabled(enabled)
+    }
+
     internal val discoveredProbes: List<String>
         get() {
             return probeManagers.snapshotKeys().toList()
@@ -966,6 +976,7 @@ internal class NetworkManager(
             // Receiver already unregistered — safe to ignore
         }
 
+        fastScanScheduler.setEnabled(false)
         DeviceScanner.stop()
         jobManager.cancelJobs()
         clearDevices()

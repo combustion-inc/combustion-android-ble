@@ -38,7 +38,6 @@ import inc.combustion.framework.LOG_TAG
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.toKotlinUuid
 
@@ -48,9 +47,13 @@ internal class DeviceScanner private constructor() {
         private val NORDIC_DFU_SERVICE_UUID: ParcelUuid = ParcelUuid.fromString(
             NORDIC_DFU_SERVICE_UUID_STRING
         )
+        private const val ADVERTISEMENT_BUFFER_CAPACITY = 15
 
-        private var allMatchesScanJob: Job? = null
-        private val atomicIsScanning = AtomicBoolean(false)
+        private val scanLock = Any()
+
+        // The running scan, or null when not scanning. Guarded by scanLock.
+        private var scanJob: Job? = null
+
         private val allMatchesScanner = Scanner {
             filters {
                 match {
@@ -64,12 +67,20 @@ internal class DeviceScanner private constructor() {
                 .build()
         }
 
-        private val mutableAdvertisements =
-            MutableSharedFlow<DeviceAdvertisingData>(5, 10, BufferOverflow.DROP_OLDEST)
+        // No replay: a new collector, e.g. when the service starts again in the same process, must
+        // not get packets from before, which can be minutes old. The buffer lets the scan hand
+        // packets on without waiting for a slow collector.
+        private val mutableAdvertisements = MutableSharedFlow<DeviceAdvertisingData>(
+            extraBufferCapacity = ADVERTISEMENT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val advertisements: SharedFlow<DeviceAdvertisingData> = mutableAdvertisements.asSharedFlow()
 
-        private val _bootloadingAdvertisements =
-            MutableSharedFlow<BootloadingAdvertisingData>(5, 10, BufferOverflow.DROP_OLDEST)
+        // See mutableAdvertisements.
+        private val _bootloadingAdvertisements = MutableSharedFlow<BootloadingAdvertisingData>(
+            extraBufferCapacity = ADVERTISEMENT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val bootloadingAdvertisements: SharedFlow<BootloadingAdvertisingData> =
             _bootloadingAdvertisements.asSharedFlow()
 
@@ -77,37 +88,22 @@ internal class DeviceScanner private constructor() {
          * Ensure that scanning is happening. No action if already scanning.
          */
         fun ensureScanning(scope: CoroutineScope) {
-            if (!atomicIsScanning.getAndSet(true)) {
-                // NB, repeatOnLifecycle only works if lifecycleScope launches on Main (its default)
-                allMatchesScanJob = scope.launch {
-                    Log.d(LOG_TAG, "Scanning Started ...")
-                    // filter and collect on incoming BLE advertisements
-                    allMatchesScanner
-                        .advertisements
-                        .buffer(capacity = 5, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-                        .flowOn(Dispatchers.IO)
-                        .catch { cause ->
-                            stop()
-                            Log.e(LOG_TAG, "Scan Error: ${cause.localizedMessage}", cause)
-                        }
-                        .onCompletion {
-                            Log.d(LOG_TAG, "Scanning stopped ...")
-                            stop()
-                        }
-                        .collect { advertisement ->
-                            when (val advertisingData = AdvertisingData.create(advertisement)) {
-                                is DeviceAdvertisingData -> mutableAdvertisements.tryEmit(
-                                    advertisingData
-                                )
-
-                                is BootloadingAdvertisingData -> _bootloadingAdvertisements.tryEmit(
-                                    advertisingData
-                                )
-
-                                else -> {} // if just BaseAdvertisingData, then no need to produce to flow.
-                            }
-                        }
+            synchronized(scanLock) {
+                if (scanJob == null) {
+                    scanJob = launchScan(scope, previous = null)
                 }
+            }
+        }
+
+        /**
+         * Replaces the running scan with a new one, which starts once the old one has stopped.
+         * No action if not scanning.
+         */
+        fun restart(scope: CoroutineScope) {
+            synchronized(scanLock) {
+                val previous = scanJob ?: return
+                previous.cancel()
+                scanJob = launchScan(scope, previous)
             }
         }
 
@@ -115,9 +111,56 @@ internal class DeviceScanner private constructor() {
          * Stops scanning.
          */
         fun stop() {
-            allMatchesScanJob?.cancelChildren()
-            allMatchesScanJob = null
-            atomicIsScanning.set(false)
+            synchronized(scanLock) {
+                scanJob?.cancel()
+                scanJob = null
+            }
+        }
+
+        // Clears scanJob when the scan ends, unless a restart has already replaced it. Registered
+        // before the scan starts, so it also runs for a scan that never ran (e.g. on a cancelled
+        // scope).
+        private fun launchScan(scope: CoroutineScope, previous: Job?): Job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                previous?.join()
+                collectAdvertisements()
+            }.also { scan ->
+                scan.invokeOnCompletion {
+                    synchronized(scanLock) {
+                        if (scanJob === scan) {
+                            scanJob = null
+                        }
+                    }
+                }
+                scan.start()
+            }
+
+        private suspend fun collectAdvertisements() {
+            try {
+                Log.d(LOG_TAG, "Scanning Started ...")
+                allMatchesScanner
+                    .advertisements
+                    .buffer(capacity = 5, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                    .flowOn(Dispatchers.IO)
+                    .catch { cause ->
+                        Log.e(LOG_TAG, "Scan Error: ${cause.localizedMessage}", cause)
+                    }
+                    .collect { advertisement ->
+                        when (val advertisingData = AdvertisingData.create(advertisement)) {
+                            is DeviceAdvertisingData -> mutableAdvertisements.tryEmit(
+                                advertisingData
+                            )
+
+                            is BootloadingAdvertisingData -> _bootloadingAdvertisements.tryEmit(
+                                advertisingData
+                            )
+
+                            else -> {} // if just BaseAdvertisingData, then no need to produce to flow.
+                        }
+                    }
+            } finally {
+                Log.d(LOG_TAG, "Scanning stopped ...")
+            }
         }
     }
 }
